@@ -1044,21 +1044,43 @@ local function setShape(ctx, shape)
 	end
 end
 
+-- The elements still to look at, kept between calls: the walk goes down a tree that is as deep as a
+-- screen's own, and a call a child is a recursion the recorder gives up on. The stack is last in
+-- first out -- the sibling is pushed before the first child, so the child comes off it first, which
+-- is the order a walk from the top down visits them in.
+---@type wonderland.Element[]
+local searchStack = {}
+
 ---@param element wonderland.Element
 ---@param id string
+---@return wonderland.Element?
 local function findElementById(element, id)
-	if wonderlandElement.nameOf(element) == id then return element end
+	local top = 1
 
-	local child = element.childFirst
+	searchStack[1] = element
 
-	while child ~= 0 do
-		local childElement = pointers[child]
-		---@type wonderland.Element?
-		local found = findElementById(childElement, id)
+	while top > 0 do
+		local at = searchStack[top]
 
-		if found then return found end
+		top = top - 1
 
-		child = childElement.nextSibling
+		if wonderlandElement.nameOf(at) == id then
+			return at
+		end
+
+		local sibling = at.nextSibling
+
+		if sibling ~= 0 then
+			top = top + 1
+			searchStack[top] = pointers[sibling]
+		end
+
+		local child = at.childFirst
+
+		if child ~= 0 then
+			top = top + 1
+			searchStack[top] = pointers[child]
+		end
 	end
 
 	return nil

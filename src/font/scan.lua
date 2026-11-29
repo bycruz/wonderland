@@ -154,15 +154,27 @@ end
 
 --- The reads of one open file, as the header parser wants them: it seeks, which is what keeps a font
 --- file from being read whole to learn its name.
+---
+--- It is a table that is called rather than a closure, because a closure made here is an FNEW the
+--- recorder gives up on for every file a scan reads -- and the metatable and its call are made once,
+--- whatever a scan finds.
+local readerMeta = {}
+
+---@param offset number
+---@param length number
+---@return string?
+function readerMeta.__call(self, offset, length)
+	local file = self.file
+
+	if file:seek("set", offset) == nil then return nil end
+
+	return file:read(length)
+end
+
 ---@param file file*
 ---@return wonderland.font.Reader
 local function readerOf(file)
-	return function(offset, length)
-		local start = offset --[[@as number]]
-		if file:seek("set", start) == nil then return nil end
-
-		return file:read(length)
-	end
+	return setmetatable({ file = file }, readerMeta)
 end
 
 --- Every face of one font file, added to the index. A file that is not a font, that is cut off, or

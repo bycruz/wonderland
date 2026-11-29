@@ -86,6 +86,7 @@ end
 ---@field byKey table<string, wonderland.font.Font> # A spec, resolved once
 ---@field faces table<string, wonderland.font.Face | false> # Files read, by where they are
 ---@field frame number? # How many frames have been flushed, which is how long a font has been idle
+---@field loaders table<number, fun(path: string, index: number?): wonderland.font.Face?>? # One per weight: see `makeLoader`
 local FontManager = {}
 FontManager.__index = FontManager
 
@@ -118,6 +119,19 @@ function FontManager.new(textureManager, registry)
 		byKey = {},
 		faces = {},
 	}, FontManager)
+end
+
+--- The loader a font reads its fallbacks with: the manager, the weight they are read at, and the
+--- path a face is asked for. It is made here rather than inside `resolve`, because a closure made in
+--- that function is an FNEW in the trace that resolves a font -- and the return that closes over it
+--- is the "UCLO is NYI" the recorder gives up on. One loader is kept per weight: a family's fonts are
+--- made at a handful of weights, and a loader reused is a closure not made.
+---@param manager FontManager
+---@param weight number
+local function makeLoader(manager, weight)
+	return function(path, index)
+		return manager:face(assert(path), index, weight)
+	end
 end
 
 ---@param spec wonderland.FontSpec
@@ -264,13 +278,26 @@ function FontManager:resolve(spec)
 	})
 
 	local manager = self
+	local weight = spec.weight or DEFAULT_WEIGHT
+	local loaders = manager.loaders
+
+	if loaders == nil then
+		loaders = {}
+		manager.loaders = loaders
+	end
+
+	local load = loaders[weight]
+
+	if load == nil then
+		load = makeLoader(manager, weight)
+		loaders[weight] = load
+	end
+
 	---@type { spec: wonderland.FontSpec?, load: fun(path: string, index: number?): wonderland.font.Face?, fallbacks: (string|number)[][]? }
 	local fontOpts = {
 		spec = spec,
 		fallbacks = fallbacks,
-		load = function(fallbackPath, fallbackIndex)
-			return manager:face(assert(fallbackPath), fallbackIndex, spec.weight)
-		end,
+		load = load,
 	}
 	local font = Font.new(primary, fontOpts)
 

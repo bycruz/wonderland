@@ -124,8 +124,11 @@ test.skipIf(not canUpload)("releases a picture uploaded by an app, texture and a
 
 	screen.assets:release(asset)
 
-	test.falsy(manager.slots[asset.texture], "the slot is gone")
+	test.truthy(manager.slots[asset.texture],
+		"the slot stays, naming the picture that says a picture is missing")
 	test.falsy(manager.textures[textureId], "and the texture with it")
+	test.equal(manager:bindGroup(asset.texture), manager:bindGroup(manager.errorTexture),
+		"a quad that still names it draws that picture")
 
 	screen:close()
 end)

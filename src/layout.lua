@@ -109,7 +109,8 @@ ffi.cdef [[
 -- the only thing in the library that asks for that. The proper fix is a shorter function -- the
 -- style of a node copied into it with one ffi.copy rather than a write per field -- and until
 -- then this is the number that keeps the loop compiled.
-jit.opt.start("maxrecord=12000")
+-- A LuaJIT built without the compiler (iOS) has no `jit.opt`.
+if jit.opt ~= nil then jit.opt.start("maxrecord=12000") end
 
 --- What a node was built from, which is what a frame is compared against the last one through: a
 --- node is mostly a copy of a style that a slot already names, so what is kept of it is only what
@@ -334,7 +335,6 @@ local layout = {}
 ---@field buildElement ffi.cdata* # And the stack a screen is built on: an element, its parent, its child slot
 ---@field buildParent ffi.cdata*
 ---@field buildSlot ffi.cdata*
----@field buildChild ffi.cdata*
 ---@field root number # 1 based index of the root
 local Screen = {}
 Screen.__index = Screen
@@ -396,7 +396,6 @@ local function allocateStacks(screen, capacity)
 	screen.buildElement = ffi.new("uint32_t[?]", capacity)
 	screen.buildParent = ffi.new("uint32_t[?]", capacity)
 	screen.buildSlot = ffi.new("uint32_t[?]", capacity)
-	screen.buildChild = ffi.new("uint32_t[?]", capacity)
 end
 
 --- A screen's storage, kept between repaints and grown when a bigger screen arrives.
@@ -768,6 +767,36 @@ local function sizeToRun(screen, node, index, run)
 	end
 end
 
+--- The children of a node, written to the slots they take on the build's stack.
+---
+--- The stack is last in first out, so the run is filled back to front: the first child is the last
+--- written, which is the one taken off it first -- the order a recursive walk would have added them
+--- in. The chain is walked once and each child written straight to its slot, rather than walked into
+--- a run of its own and then walked again. A loop of its own rather than one in the walk of the
+--- tree, because a loop inside a loop is the one the recorder leaves in its root trace.
+---@param screen wonderland.Layout.Screen
+---@param node number # The node the children belong to
+---@param firstChild number # The first child slot of the node
+---@param top number # Where the stack ends before them
+---@param count number # How many children it has
+---@param child number # The first of them, by element index
+---@return number # Where the stack ends after them
+local function pushChildren(screen, node, firstChild, top, count, child)
+	local buildElement = screen.buildElement
+	local buildParent, buildSlot = screen.buildParent, screen.buildSlot
+
+	for at = 1, count do
+		local next = top + count - at + 1
+
+		buildElement[next] = child
+		buildParent[next] = node
+		buildSlot[next] = firstChild + at - 1
+		child = pointers[child].nextSibling
+	end
+
+	return top + count
+end
+
 --- Builds the nodes for an element tree, depth first, and the runs of child indices that
 --- go with them.
 ---
@@ -789,7 +818,6 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 	local refs = self.refs
 	local buildElement = self.buildElement
 	local buildParent, buildSlot = self.buildParent, self.buildSlot
-	local buildChild = self.buildChild
 	local childIndices = self.childIndices
 
 	-- What the root is handed is the view's, which is nothing in every frame a screen is built
@@ -883,25 +911,7 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 		made.childCount = count
 
 		if count > 0 then
-			-- The children are one chain, and the run of child indices is filled in the order the
-			-- chain hands them over, which is the order they were added in. They are pushed back
-			-- to front so that they are added front to back, which is the order a recursive walk
-			-- would have added them in.
-			local child = entry.childFirst
-
-			for at = 1, count do
-				buildChild[at] = child
-				child = pointers[child].nextSibling
-			end
-
-			for at = count, 1, -1 do
-				local next = top + 1
-
-				buildElement[next] = buildChild[at]
-				buildParent[next] = node
-				buildSlot[next] = firstChild + at - 1
-				top = next
-			end
+			top = pushChildren(self, node, firstChild, top, count, entry.childFirst)
 		end
 	end
 

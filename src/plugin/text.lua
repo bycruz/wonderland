@@ -80,6 +80,18 @@ function Text:fontFor(slot, base, inherited)
 	return font
 end
 
+-- The walk's stack, kept between frames: the element to measure, the font the elements above it
+-- are drawn with, and how deep it is. A tree is walked with a stack of its own rather than by a
+-- call a child, because a recursion is a walk the recorder gives up on, and a walk it gives up on
+-- runs in the interpreter, where every field of an element is a C call. The entries are written
+-- over rather than cleared: an index past the top is not read again.
+---@type wonderland.Element[]
+local stackElement = {}
+---@type table<number, wonderland.font.Font?>
+local stackFont = {}
+---@type number[]
+local stackDepth = {}
+
 --- Measured from the top down, because a line is drawn in the font of whatever it sits
 --- in unless it names one itself.
 ---
@@ -92,74 +104,101 @@ end
 ---@param self wonderland.plugin.Text
 ---@param element wonderland.Element
 ---@param inherited wonderland.font.Font?
----@param depth number
 ---@param limit number # The most elements the frame made, which is the most a tree can hold
-local function measureInto(self, element, inherited, depth, limit)
-	if depth > limit then
-		error("The element tree holds itself: an element was measured in a frame later than the one "
-			.. "it was made in. An element is built by the view and used in the repaint it was built "
-			.. "for -- one kept from an earlier frame points at whatever the slot it is in holds now",
-			0)
-	end
+local function measureInto(self, element, inherited, limit)
+	local sharedResources = self.renderPlugin.sharedResources
+	local top = 1
 
-	-- The slot as a reference rather than as an indexing: the references are kept beside the
-	-- array, and refreshed when it is copied to a bigger one -- which is a build, and a measure
-	-- comes after it. See `refs` in `wonderland.style`.
-	local base = styleRefs[element.baseStyle]
-	local font = inherited
+	stackElement[1] = element
+	stackFont[1] = inherited
+	stackDepth[1] = 1
 
-	-- A font an element was handed by number is one an app wired up itself, and one it named by
-	-- family or size is a change to the font its contents inherit.
-	if bit.band(base.flags, TYPOGRAPHY) ~= 0 then
-		font = self:fontFor(element.baseStyle, base, inherited)
-	elseif base.font ~= 0 then
-		local wired = assert(self.renderPlugin.sharedResources).fontManager:get(base.font)
+	while top > 0 do
+		local measure = stackElement[top]
+		local inheritedHere = stackFont[top]
+		local depth = stackDepth[top]
+		local font = inheritedHere
 
-		if wired ~= nil then
-			font = wired
-		end
-	end
+		top = top - 1
 
-	local line = strings[element.text]
-
-	-- A field that is as tall as what is typed into it is one whose value has to be measured: how
-	-- many lines it is, and how tall a line of it is, is what the layout sizes the box from. The
-	-- value is text like any other, and it is measured in the font the field is drawn in. A field
-	-- that says nothing about its size is not measured: what is in it is drawn by the app, which
-	-- measures it itself, and a screen of fields pays nothing for this.
-	local sized = bit.band(element.flags, TEXT_INPUT) ~= 0 and bit.band(element.flags, GROWS) ~= 0
-
-	if line ~= nil or sized then
-		local fontManager = assert(self.renderPlugin.sharedResources).fontManager
-		local drawing = font or fontManager:getDefault()
-
-		assert(drawing,
-			"No font to draw text with: load one and make it the default, or name one in a style")
-		---@cast drawing wonderland.font.Font
-
-		-- Only the run and the font it was drawn with are attached. How big a line is
-		-- belongs to the layout, because a style is shared by every element that looks the
-		-- same: writing the measured size here would give every one of them the size of
-		-- the first.
-		if line ~= nil then
-			element.run = wonderlandElement.pushRun(drawing:getRun(line))
+		if depth > limit then
+			error("The element tree holds itself: an element was measured in a frame later than the one "
+				.. "it was made in. An element is built by the view and used in the repaint it was built "
+				.. "for -- one kept from an earlier frame points at whatever the slot it is in holds now",
+				0)
 		end
 
-		if sized then
-			element.valueRun = wonderlandElement.pushRun(drawing:getRun(wonderlandElement.inputOf(element)))
+		-- The slot as a reference rather than as an indexing: the references are kept beside the
+		-- array, and refreshed when it is copied to a bigger one -- which is a build, and a measure
+		-- comes after it. See `refs` in `wonderland.style`.
+		local base = styleRefs[measure.baseStyle]
+
+		-- A font an element was handed by number is one an app wired up itself, and one it named by
+		-- family or size is a change to the font its contents inherit.
+		if bit.band(base.flags, TYPOGRAPHY) ~= 0 then
+			font = self:fontFor(measure.baseStyle, base, inheritedHere)
+		elseif base.font ~= 0 then
+			local wired = assert(sharedResources).fontManager:get(base.font)
+
+			if wired ~= nil then
+				font = wired
+			end
 		end
 
-		element.fontId = assert(drawing.id)
-		font = drawing
-	end
+		local line = strings[measure.text]
 
-	local child = element.childFirst
+		-- A field that is as tall as what is typed into it is one whose value has to be measured: how
+		-- many lines it is, and how tall a line of it is, is what the layout sizes the box from. The
+		-- value is text like any other, and it is measured in the font the field is drawn in. A field
+		-- that says nothing about its size is not measured: what is in it is drawn by the app, which
+		-- measures it itself, and a screen of fields pays nothing for this.
+		local sized = bit.band(measure.flags, TEXT_INPUT) ~= 0 and bit.band(measure.flags, GROWS) ~= 0
 
-	while child ~= 0 do
-		local childElement = pointers[child]
+		if line ~= nil or sized then
+			local fontManager = assert(sharedResources).fontManager
+			local drawing = font or fontManager:getDefault()
 
-		measureInto(self, childElement, font, depth + 1, limit)
-		child = childElement.nextSibling
+			assert(drawing,
+				"No font to draw text with: load one and make it the default, or name one in a style")
+			---@cast drawing wonderland.font.Font
+
+			-- Only the run and the font it was drawn with are attached. How big a line is
+			-- belongs to the layout, because a style is shared by every element that looks the
+			-- same: writing the measured size here would give every one of them the size of
+			-- the first.
+			if line ~= nil then
+				measure.run = wonderlandElement.pushRun(drawing:getRun(line))
+			end
+
+			if sized then
+				measure.valueRun = wonderlandElement.pushRun(drawing:getRun(wonderlandElement.inputOf(measure)))
+			end
+
+			measure.fontId = assert(drawing.id)
+			font = drawing
+		end
+
+		-- The sibling is pushed first and the first child last, so the child is the one taken off
+		-- the stack next: the tree is visited from the top down, in the order a repaint made it.
+		-- The sibling is drawn in the font of the element above it, which is what `inheritedHere`
+		-- is: what this element gives its own children is `font`.
+		local sibling = measure.nextSibling
+
+		if sibling ~= 0 then
+			top = top + 1
+			stackElement[top] = pointers[sibling]
+			stackFont[top] = inheritedHere
+			stackDepth[top] = depth
+		end
+
+		local child = measure.childFirst
+
+		if child ~= 0 then
+			top = top + 1
+			stackElement[top] = pointers[child]
+			stackFont[top] = font
+			stackDepth[top] = depth + 1
+		end
 	end
 
 	return element
@@ -171,7 +210,7 @@ end
 ---@param inherited wonderland.font.Font? # What the elements above this one are drawn with
 ---@return wonderland.Element
 function Text:measure(element, inherited)
-	return measureInto(self, element, inherited, 1, wonderlandElement.count())
+	return measureInto(self, element, inherited, wonderlandElement.count())
 end
 
 return Text

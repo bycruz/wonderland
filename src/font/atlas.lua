@@ -105,6 +105,7 @@ local PHASES = 4
 ---@field size number # The side a sheet is made at now, which grows when a glyph needs more
 ---@field baseSize number # And the side it started at, restored when the atlases are given back
 ---@field usedPixels number # How much room sheets have taken, which is what the budget counts
+---@field dirty boolean # Whether a sheet has been packed since the last flush
 ---@field coverageChannels number # One where coverage is packed in one channel, four where it is in alpha
 local Atlas = {}
 Atlas.__index = Atlas
@@ -139,6 +140,10 @@ function Atlas.new(face, pixelHeight, opts)
 		size = size,
 		baseSize = size,
 		usedPixels = 0,
+		-- Whether a sheet has been packed since the last flush. A frame with nothing new in the
+		-- font is most frames, and the flush then has no sheet to write: the walk of the sheets
+		-- is skipped rather than entered and left, which is a trace abort a frame -- see `flush`.
+		dirty = false,
 		-- A texture manager that draws coverage from one channel says so; one that does not --
 		-- the OpenGL backend, whose textures are all four channels -- keeps the coverage in the
 		-- alpha of a white sheet.
@@ -508,6 +513,7 @@ function Atlas:pack(ink, advance)
 
 		sheet.nextX = sheet.nextX + width + PADDING
 		sheet.dirty = true
+		self.dirty = true
 
 		glyph.texture = sheet.texture
 		glyph.x, glyph.y, glyph.width, glyph.height = x, y, width, height
@@ -536,21 +542,54 @@ end
 --- what that call takes: a sheet that gained a glyph is one small copy of itself, on the frame
 --- after the glyph was packed and no frame at all after it. A sheet is small enough that writing
 --- it whole is cheaper than tracking which rows of it a glyph landed in.
+---
+--- The frame has one sheet almost every time, and that sheet is written without a loop: a loop
+--- here is entered from the frame's recording and left again on the first sheet, which is the
+--- "leaving loop in root trace" that ends the recording of every frame. More than one sheet is
+--- rare enough to keep its loop in `flushRest`.
+---@param sheets wonderland.font.Sheet[]
+---@param pictures wonderland.TexturePictures
+local function flushRest(sheets, pictures)
+	for index = 2, #sheets do
+		local sheet = sheets[index]
+
+		if sheet.dirty then
+			pictures:writeLayer(sheet.texture, sheet.image)
+			sheet.dirty = false
+		end
+	end
+end
+
 function Atlas:flush()
-	if self.pictures == nil then
+	local pictures = self.pictures
+
+	if pictures == nil then
+		return
+	end
+
+	if not self.dirty then
 		return
 	end
 
 	local sheets = self.sheets
+	local first = sheets[1]
 
-	for index = 1, #sheets do
-		local sheet = sheets[index]
+	if first == nil then
+		self.dirty = false
 
-		if sheet.dirty then
-			self.pictures:writeLayer(sheet.texture, sheet.image)
-			sheet.dirty = false
-		end
+		return
 	end
+
+	if first.dirty then
+		pictures:writeLayer(first.texture, first.image)
+		first.dirty = false
+	end
+
+	if #sheets > 1 then
+		flushRest(sheets, pictures)
+	end
+
+	self.dirty = false
 end
 
 --- Gives the pictures back, and everything packed into them. What is kept is the face and the
@@ -571,6 +610,7 @@ function Atlas:release()
 	end
 
 	self.sheets = {}
+	self.dirty = false
 	self.glyphs = {}
 	self.glyphIds = {}
 	self.usedPixels = 0

@@ -314,6 +314,21 @@ local NAMED = {
 	clear = { r = 0.0, g = 0.0, b = 0.0, a = 0.0 },
 }
 
+-- A colour parsed from a string, by the string: a style is interned once, but a colour string an
+-- app writes per frame -- a tint from a theme, a colour that follows a state -- is a parse per
+-- frame without this. The tables are the ones `toColor` hands out, so two styles that name the same
+-- string name the same table, which is what the named colours above already are.
+---@type table<string, wonderland.Color>
+local PARSED = {}
+
+--- One channel of `#rrggbb`, as a fraction of one.
+---@param hex string
+---@param at number
+---@return number
+local function channel(hex, at)
+	return tonumber(hex:sub(at, at + 1), 16) / 255
+end
+
 --- A colour is a name, `#rrggbb`, `#rrggbbaa`, or the four channels themselves.
 ---@param value string | wonderland.Color
 local function toColor(value)
@@ -327,14 +342,19 @@ local function toColor(value)
 		return named
 	end
 
+	local parsed = PARSED[value]
+	if parsed then
+		return parsed
+	end
+
 	local hex = value:match("^#(%x+)$")
 	assert(hex and (#hex == 6 or #hex == 8), "Not a colour: " .. value)
 
-	local function channel(at)
-		return tonumber(hex:sub(at, at + 1), 16) / 255
-	end
+	parsed = { r = channel(hex, 1), g = channel(hex, 3), b = channel(hex, 5),
+		a = #hex == 8 and channel(hex, 7) or 1.0 }
+	PARSED[value] = parsed
 
-	return { r = channel(1), g = channel(3), b = channel(5), a = #hex == 8 and channel(7) or 1.0 }
+	return parsed
 end
 
 ---@param all number

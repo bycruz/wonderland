@@ -54,6 +54,28 @@ local function foldSpaces(family)
 	return (family:gsub("%s+", ""))
 end
 
+--- The nearest face of one slant: the weight is what is given way, so the one whose own weight is
+--- nearest the one asked for is the one that is set. `math.huge` rather than nought and a test is
+--- what the nearest starts at: a distance that is a number every time is a slot the recorder does not
+--- have to re-specialise, and the comparison is one guard rather than two.
+---@param faces wonderland.font.Face[]
+---@param weight number
+---@param wanted boolean
+---@return wonderland.font.Face?
+local function closestOf(faces, weight, wanted)
+	local best, bestDistance = nil, math.huge
+
+	for _, face in ipairs(faces) do
+		local distance = math.abs(face.weight - weight)
+
+		if face.italic == wanted and distance < bestDistance then
+			best, bestDistance = face, distance
+		end
+	end
+
+	return best
+end
+
 --- The face of a family that comes closest to a weight and a slant. The slant is settled first and
 --- the weight gives way to it, which is what a browser does and what an app asking for italic means:
 --- italic text is set in italic wherever the machine can set it, at whatever weight that leaves it,
@@ -63,23 +85,11 @@ end
 ---@param isItalic boolean
 ---@return wonderland.font.Face?
 local function closest(faces, weight, isItalic)
-	local wanted = isItalic
+	local best = closestOf(faces, weight, isItalic)
 
-	for _ = 1, 2 do
-		local best, bestDistance = nil, nil
+	if best ~= nil then return best end
 
-		for _, face in ipairs(faces) do
-			local distance = math.abs(face.weight - weight)
-
-			if face.italic == wanted and (bestDistance == nil or distance < bestDistance) then
-				best, bestDistance = face, distance
-			end
-		end
-
-		if best ~= nil then return best end
-
-		wanted = not wanted
-	end
+	return closestOf(faces, weight, not isItalic)
 end
 
 --- The order of the index: family, then weight, then upright before italic, then path. A machine
@@ -410,28 +420,32 @@ end
 --- before the default, which fontconfig answers a script with even where it has nothing of it.
 ---@param family string
 ---@return string[]
+-- A path that is already in the list is not added twice. The `seen` set is made for the one list
+-- rather than shared between them, and the call that keeps a path is a function of its own rather
+-- than a closure over the list: a closure made in `fallbacks` is an FNEW in the trace that resolves
+-- a font, and the return that closes over it is the "UCLO is NYI" the recorder gives up on.
+---@param paths string[]
+---@param seen table<string, boolean>
+---@param path string?
+local function keepFallback(paths, seen, path)
+	if path ~= nil and seen[path] == nil then
+		seen[path] = true
+		paths[#paths + 1] = path
+	end
+end
+
 function Registry:fallbacks(family)
 	local paths, seen = {}, {}
 
-	---@param path string?
-	local function keep(path)
-		if path ~= nil and seen[path] == nil then
-			seen[path] = true
-			paths[#paths + 1] = path
-		end
-	end
-
-	keep(self:path(family))
-	keep(self:firstNamed(PREFERRED.cjk, "cjk", 400, false)?.path)
-	keep(self:firstNamed(PREFERRED.emoji, "emoji", 400, false)?.path)
+	keepFallback(paths, seen, self:path(family))
+	keepFallback(paths, seen, self:firstNamed(PREFERRED.cjk, "cjk", 400, false)?.path)
+	keepFallback(paths, seen, self:firstNamed(PREFERRED.emoji, "emoji", 400, false)?.path)
 
 	for _, script in ipairs(SCRIPTS) do
-		local path = self:script(script)
-
-		keep(path)
+		keepFallback(paths, seen, self:script(script))
 	end
 
-	keep(self:default())
+	keepFallback(paths, seen, self:default())
 
 	return paths
 end

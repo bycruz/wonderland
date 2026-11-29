@@ -293,42 +293,38 @@ end
 --- fifteen values is one the recorder keeps every one of alive across, and that is the register
 --- coalescing it gives up on. Writing the request first is a store a value, and what the batch is
 --- handed is one pointer whose fields it reads back.
+---
+--- The quad that shows whole leaves at the branch below, with the box it is drawn as four values
+--- wide; what a clip cuts, and every value a cut is made of, is read after it -- out of the request,
+--- for the branch's exit, so what is alive there is the box and the clip rather than the cut too.
 ---@param batch wonderland.QuadBatch
 ---@param clip wonderland.plugin.UI.Clip
 ---@param request wonderland.QuadBatch.Request
 local function clippedQuad(batch, clip, request)
 	local left, top, right, bottom = request.left, request.top, request.right, request.bottom
-	local radius, band = request.radius, request.band
-	local own, blur, border = request.own, request.blur, request.border
-	local banded = request.hasBand ~= 0
 	local grow = request.spread
-
-	if not banded then
-		band = 1
-	end
+	local blur = request.blur
 
 	if blur > 0 then
 		-- What a blur spreads has to be drawn somewhere, so the quad is grown by the room the taps
 		-- read in: twice the blur, which is as far as the furthest of them reaches.
 		grow = blur * 2
-
-		-- A box with round corners is cut where its corners are, and that cut is what fades its edge
-		-- -- spread over the blur rather than over the one pixel it is antialiased by. Everything
-		-- else is its own picture, and what the taps read past the part of it that is there is what
-		-- fades its edge out.
-		if radius > 0 then
-			band = 1 / (2 * blur)
-		else
-			band = 0
-		end
-
-		banded = true
 	end
 
 	-- A quad that is drawn past its box is one whose edge is spread out, so what is drawn is the
 	-- box and the space the spreading needs; the box itself is what the corner arithmetic is about.
 	local drawnLeft, drawnTop = left - grow, top - grow
 	local drawnRight, drawnBottom = right + grow, bottom + grow
+
+	-- Not a pixel of a quad the clip keeps nothing of is drawn: a glyph a scrolling pane has gone
+	-- past, every frame. It is asked before anything else is read from the request, so the values
+	-- alive at the exit are the box and the clip and no more -- the exit is taken for every one of
+	-- those glyphs, and a side trace it cannot allocate registers for is one recorded again a frame.
+	if math.max(drawnLeft, clip.left) >= math.min(drawnRight, clip.right)
+	or math.max(drawnTop, clip.top) >= math.min(drawnBottom, clip.bottom) then
+		return
+	end
+
 	-- The quad the box asked for, when all of it shows. Most quads are inside the clip -- only the
 	-- ones at the edge of a pane that scrolls are not -- and working out where a quad is cut costs
 	-- a pair of divisions, so the ones that need nothing are the ones that get nothing.
@@ -348,16 +344,32 @@ local function clippedQuad(batch, clip, request)
 		-- a call among the arguments of a call is one the recorder has to keep the arguments it has
 		-- already worked out alive across -- see `putBox` in `wonderland.util.quad_batch`.
 		local scaleX, scaleY = frameScaleX, frameScaleY
+		local radius, band = request.radius, request.band
+		local banded = request.hasBand ~= 0
+
+		if not banded then
+			band = 1
+		end
+
+		if blur > 0 then
+			if radius > 0 then
+				band = 1 / (2 * blur)
+			else
+				band = 0
+			end
+
+			banded = true
+		end
+
 		request.left, request.top = left * scaleX - 1.0, 1.0 - top * scaleY
 		request.right, request.bottom = right * scaleX - 1.0, 1.0 - bottom * scaleY
 
 		-- Everything about the cut is written before the branch on it, so that the values the
-		-- branch needs are the box and the spread rather than the cut of every kind of quad too:
-		-- a square quad reads none of them -- but `own` is one both calls read.
+		-- branch needs are read back from the request rather than kept alive beside the box: a
+		-- square quad reads none of them, and the ones that are there are in memory.
 		request.radius, request.band, request.hasBand = radius, band, banded and 1 or 0
-		request.own, request.blur, request.border = own, blur, border
 
-		if banded or radius > 0 or border > 0 then
+		if request.hasBand ~= 0 or request.radius > 0 or request.border > 0 then
 			if grow ~= 0 then
 				-- The box the corners belong to is the one asked for, and what is drawn is that
 				-- box and the room the spreading needs: both sets of corners are already fields of
@@ -379,50 +391,65 @@ local function clippedQuad(batch, clip, request)
 		return
 	end
 
-	-- The part of the quad that shows: what the clip cut off it is not drawn, and the box the
-	-- corners of it are measured from is still the whole box -- see below.
-	local atLeft = drawnLeft < clip.left and clip.left or drawnLeft
-	local atTop = drawnTop < clip.top and clip.top or drawnTop
-	local atRight = drawnRight > clip.right and clip.right or drawnRight
-	local atBottom = drawnBottom > clip.bottom and clip.bottom or drawnBottom
-
-	if atRight <= atLeft or atBottom <= atTop then
-		return
-	end
-
-	-- What is drawn is what is inside the clip, but what it is drawn from is the box it was asked
-	-- for: the shader maps the picture across that box and measures a corner of it from its middle,
-	-- so a picture stays where it is under a cut rather than being squeezed into the sliver of it
-	-- that shows, and a box cut down to a sliver by the pane it is in is still a box with round
-	-- corners -- the corners of the sliver are not corners of it.
-	--
-	-- Both calls take that box: `roundQuad` asks for it, and `quad` cannot, because a quad of two
-	-- corners is its own box. So a square box that a clip cut down is drawn with `roundQuad` at a
+	-- What the clip keeps of the quad: the corners of the part that shows, and the box they belong
+	-- to, which is still the whole box -- a picture stays where it is under a cut rather than being
+	-- squeezed into the sliver of it that shows, and a box cut down to a sliver by the pane it is in
+	-- is still a box with round corners -- the corners of the sliver are not corners of it. Both
+	-- calls take that box: `roundQuad` asks for it, and `quad` cannot, because a quad of two
+	-- corners is its own box. So a square box the clip cut down is drawn with `roundQuad` at a
 	-- radius of nought -- a cut of the picture, with an edge as hard as the one it has uncut.
-	local scaleX, scaleY = frameScaleX, frameScaleY
-	local ndcLeft, ndcTop = left * scaleX - 1.0, 1.0 - top * scaleY
-	local ndcRight, ndcBottom = right * scaleX - 1.0, 1.0 - bottom * scaleY
-	local shownLeft, shownTop = atLeft * scaleX - 1.0, 1.0 - atTop * scaleY
-	local shownRight, shownBottom = atRight * scaleX - 1.0, 1.0 - atBottom * scaleY
-	local cutRadius, cutBand = radius, banded and band or (radius > 0 and 1 or 0)
+	local radius, band = request.radius, request.band
+	local own, border = request.own, request.border
+	local banded = request.hasBand ~= 0
 
-	if cutRound then
-		cutRadius, cutBand = clip.radius or 0, 1
-		ndcLeft = (clip.boxLeft or clip.left) * scaleX - 1.0
-		ndcTop = 1.0 - (clip.boxTop or clip.top) * scaleY
-		ndcRight = (clip.boxRight or clip.right) * scaleX - 1.0
-		ndcBottom = 1.0 - (clip.boxBottom or clip.bottom) * scaleY
+	if not banded then
+		band = 1
 	end
+
+	if blur > 0 then
+		-- A box with round corners is cut where its corners are, and that cut is what fades its edge
+		-- -- spread over the blur rather than over the one pixel it is antialiased by. Everything
+		-- else is its own picture, and what the taps read past the part of it that is there is what
+		-- fades its edge out.
+		if radius > 0 then
+			band = 1 / (2 * blur)
+		else
+			band = 0
+		end
+
+		banded = true
+	end
+
+	-- Clamped rather than chosen between: a minimum and a maximum are values the recorder can
+	-- carry, where four branches are four side exits -- and this is the path every quad at the edge
+	-- of a scrolling pane takes, every frame.
+	local atLeft = math.max(drawnLeft, clip.left)
+	local atTop = math.max(drawnTop, clip.top)
+	local atRight = math.min(drawnRight, clip.right)
+	local atBottom = math.min(drawnBottom, clip.bottom)
+	local scaleX, scaleY = frameScaleX, frameScaleY
 
 	-- The box the corners belong to is in the request beside the corners, and a cut that names no
-	-- band is one pixel either side of a round edge and a hard one on a square.
-	request.radius, request.band, request.hasBand = cutRadius, cutBand, 1
+	-- band is one pixel either side of a round edge and a hard one on a square. Both boxes are
+	-- written before the branch on the clip, so that what the branch keeps alive is the request it
+	-- writes into and the clip -- not twelve corners of the two boxes.
+	request.radius, request.band, request.hasBand = radius, banded and band or (radius > 0 and 1 or 0), 1
 	request.own, request.blur, request.border = own, blur, border
 	request.hasBox = 1
-	request.boxLeft, request.boxTop = ndcLeft, ndcTop
-	request.boxRight, request.boxBottom = ndcRight, ndcBottom
-	request.left, request.top = shownLeft, shownTop
-	request.right, request.bottom = shownRight, shownBottom
+	request.boxLeft, request.boxTop = left * scaleX - 1.0, 1.0 - top * scaleY
+	request.boxRight, request.boxBottom = right * scaleX - 1.0, 1.0 - bottom * scaleY
+	request.left, request.top = atLeft * scaleX - 1.0, 1.0 - atTop * scaleY
+	request.right, request.bottom = atRight * scaleX - 1.0, 1.0 - atBottom * scaleY
+
+	-- A clip with round corners cuts the quad at its own corners, and the box it cuts is drawn as
+	-- the box those corners belong to rather than the sliver of the quad that shows.
+	if cutRound then
+		request.radius, request.band = clip.radius or 0, 1
+		request.boxLeft, request.boxTop = (clip.boxLeft or clip.left) * scaleX - 1.0,
+			1.0 - (clip.boxTop or clip.top) * scaleY
+		request.boxRight, request.boxBottom = (clip.boxRight or clip.right) * scaleX - 1.0,
+			1.0 - (clip.boxBottom or clip.bottom) * scaleY
+	end
 
 	batch:roundQuadFrom()
 end
@@ -585,15 +612,17 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 	if not tight then
 		for lineIndex = 0, lineCount - 1 do
 			local lineWidth = lines[lineIndex].width
-			local offset = 0
+			local originX = x
 
+			-- Alignment is two branches a line rather than a call a line: a function called once a
+			-- line of every run of every frame is one the recorder starts a trace at the entry of,
+			-- and a trace that leaves it at the first return is one it gives up on every attempt.
 			if justify == 1 then
-				offset = math.floor((width - lineWidth) / 2 + 0.5)
+				originX = x + math.floor((width - lineWidth) / 2 + 0.5)
 			elseif justify == 2 then
-				offset = width - lineWidth
+				originX = x + width - lineWidth
 			end
 
-			local originX = x + offset
 			local first, count = lines[lineIndex].first, lines[lineIndex].count
 
 			if selecting then
@@ -639,20 +668,19 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 	local kept = 0
 
 	for lineIndex = 0, lineCount - 1 do
-		local lineWidth = lines[lineIndex].width
-		local offset = 0
+		local lineWidth, first = lines[lineIndex].width, lines[lineIndex].first
+		local count = lines[lineIndex].count
+		local originX = x
 
 		if justify == 1 then
-			offset = math.floor((width - lineWidth) / 2 + 0.5)
+			originX = x + math.floor((width - lineWidth) / 2 + 0.5)
 		elseif justify == 2 then
-			offset = width - lineWidth
+			originX = x + width - lineWidth
 		end
-
-		local first, count = lines[lineIndex].first, lines[lineIndex].count
 
 		if count > 0 then
 			kept = kept + 1
-			origins[kept] = x + offset
+			origins[kept] = originX
 			ends[kept] = first + count
 			bases[kept] = lineBase
 		end
@@ -709,12 +737,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 				local picture = glyph.texture ~= 0 and glyph.texture or fallback
 
 				if picture ~= batch.texture then
-					local runIndex = batch.runCount * QuadBatch.RUN_NUMBERS
-
-					batch.runs[runIndex + QuadBatch.RUN_TEXTURE] = picture
-					batch.runs[runIndex + QuadBatch.RUN_FIRST] = batch.quads
-					batch.runCount = batch.runCount + 1
-					batch.texture = picture
+					batch:openRun(picture)
 				end
 
 				request.left, request.top = left * scaleX - 1.0, 1.0 - top * scaleY
@@ -748,12 +771,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 				local picture = glyph.texture ~= 0 and glyph.texture or fallback
 
 				if picture ~= batch.texture then
-					local runIndex = batch.runCount * QuadBatch.RUN_NUMBERS
-
-					batch.runs[runIndex + QuadBatch.RUN_TEXTURE] = picture
-					batch.runs[runIndex + QuadBatch.RUN_FIRST] = batch.quads
-					batch.runCount = batch.runCount + 1
-					batch.texture = picture
+					batch:openRun(picture)
 				end
 
 				request.left, request.top = left * scaleX - 1.0, 1.0 - top * scaleY
@@ -1544,7 +1562,12 @@ local function enterNode(index, x, y, z, clip, inside, top)
 			textQuads(node, element, isInside, nodeX, nodeY, nodeZ, clip)
 		end
 
-		borderQuads(node, nodeX, nodeY, nodeZ, clip)
+		-- A border is asked about before it is drawn: nearly every node of a screen has none, and
+		-- the four colours it is drawn in are four divisions and a call in the trace of the walk for
+		-- every node that has nothing to show for them.
+		if node.borderTop > 0 or node.borderRight > 0 or node.borderBottom > 0 or node.borderLeft > 0 then
+			borderQuads(node, nodeX, nodeY, nodeZ, clip)
+		end
 	end
 
 	local below = clip
@@ -1607,25 +1630,26 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 	walkStackReserve(screen.count + 2)
 
-	local indexStack, xStack, yStack = walkStackIndex, walkStackX, walkStackY
-	local childStack = walkStackChild
-	local zStack, insideStack, clips = walkStackZ, walkStackInside, walkStackClips
-
-	indexStack[1] = index
-	childStack[1] = 0
-	xStack[1], yStack[1], zStack[1] = parentX, parentY, parentZ or 0
-	insideStack[1] = inField and 1 or 0
-	clips[1] = clip
+	-- The stacks are read through the upvalues the walk keeps them in rather than copied into local
+	-- ones: a copy of each is a value alive across every call the loop makes, and seven of them is
+	-- seven slots every snapshot below the loop has to keep -- which is what the register allocator
+	-- gives up on when a frame is drawn ("register coalescing too complex"). They are arrays that
+	-- change only when a screen bigger than the last one is walked, so nothing else is paid for it.
+	walkStackIndex[1] = index
+	walkStackChild[1] = 0
+	walkStackX[1], walkStackY[1], walkStackZ[1] = parentX, parentY, parentZ or 0
+	walkStackInside[1] = inField and 1 or 0
+	walkStackClips[1] = clip
 
 	walkClipCount = 0
 
 	local top = 1
 
 	while top > 0 do
-		local entry = indexStack[top]
-		local child = childStack[top]
-		local entryX, entryY, entryZ = xStack[top], yStack[top], zStack[top]
-		local entryInside, entryClip = insideStack[top], clips[top]
+		local entry = walkStackIndex[top]
+		local child = walkStackChild[top]
+		local entryX, entryY, entryZ = walkStackX[top], walkStackY[top], walkStackZ[top]
+		local entryInside, entryClip = walkStackInside[top], walkStackClips[top]
 
 		top = top - 1
 
@@ -1638,18 +1662,18 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 				-- This node is drawn already and has a child left: it goes back on the stack for
 				-- after that child's own subtree, and the child goes over it.
 				top = top + 1
-				indexStack[top] = entry
-				childStack[top] = child + 1
-				xStack[top], yStack[top], zStack[top] = entryX, entryY, entryZ
-				insideStack[top] = entryInside
-				clips[top] = entryClip
+				walkStackIndex[top] = entry
+				walkStackChild[top] = child + 1
+				walkStackX[top], walkStackY[top], walkStackZ[top] = entryX, entryY, entryZ
+				walkStackInside[top] = entryInside
+				walkStackClips[top] = entryClip
 
 				top = top + 1
-				indexStack[top] = screen.childIndices[node.firstChild + child - 1]
-				childStack[top] = 0
-				xStack[top], yStack[top], zStack[top] = entryX, entryY, entryZ
-				insideStack[top] = entryInside
-				clips[top] = entryClip
+				walkStackIndex[top] = screen.childIndices[node.firstChild + child - 1]
+				walkStackChild[top] = 0
+				walkStackX[top], walkStackY[top], walkStackZ[top] = entryX, entryY, entryZ
+				walkStackInside[top] = entryInside
+				walkStackClips[top] = entryClip
 			else
 				finishNode(entry, entryX, entryY, entryZ, entryClip)
 			end
@@ -2312,15 +2336,26 @@ function UI:frame(window)
 	-- which during a resize is every frame of it. A frame the screen presented is drawn too, from
 	-- the screen already built, so it needs a target as much as a rebuilt one does: without one the
 	-- draw below has nothing to draw into and the frame is silently dropped.
-	if (owed or mustDraw or not ctx.presented) and not self.renderPlugin:retarget(window) then
-		-- Nothing was built or drawn, so what this frame was for is still owed. Forgetting it would
-		-- leave the next frame that does get a target repainting the screen built before it: an app
-		-- whose state changed while its window had no image (minimized, or an Android surface gone
-		-- in the background) would come back showing the old state until something else changed.
-		ctx.owed = ctx.owed or owed
-		ctx.mustDraw = ctx.mustDraw or mustDraw
-		ctx.asked = ctx.asked or ownAsk
-		return
+	--
+	-- Taking one is a frame the display is waiting for: an image acquired from the swapchain is
+	-- handed out again only once a frame is presented from it, so one taken and not drawn leaves
+	-- the image, and the frame that needed it, stuck.
+	local targeted = false
+
+	if owed or mustDraw or not ctx.presented then
+		if not self.renderPlugin:retarget(window) then
+			-- Nothing was built or drawn, so what this frame was for is still owed. Forgetting it
+			-- would leave the next frame that does get a target repainting the screen built before
+			-- it: an app whose state changed while its window had no image (minimized, or an
+			-- Android surface gone in the background) would come back showing the old state until
+			-- something else changed.
+			ctx.owed = ctx.owed or owed
+			ctx.mustDraw = ctx.mustDraw or mustDraw
+			ctx.asked = ctx.asked or ownAsk
+			return
+		end
+
+		targeted = true
 	end
 
 	if owed then
@@ -2370,7 +2405,10 @@ function UI:frame(window)
 		self:toggle(window, ctx)
 	end
 
-	if built or blinked or mustDraw or not asked or not ctx.presented then
+	-- A frame that took a target is drawn even when the screen came out the same: what it has to
+	-- show is what the gpu already has, and the image it holds is one the display only gets back
+	-- when a frame is presented from it. See `targeted`, above.
+	if targeted or built or blinked or mustDraw or not asked or not ctx.presented then
 		ctx.presented = true
 		ctx.framedAt = now()
 		self.renderPlugin:draw(assert(self.renderPlugin:getContext(window)))

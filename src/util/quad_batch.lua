@@ -265,10 +265,9 @@ function QuadBatch:reserve(quads)
 		return
 	end
 
-	local capacity = self.capacity
-	while capacity < quads do
-		capacity = capacity * 2
-	end
+	-- Doubled, or as far as the frame needs if more than a doubling is wanted: a loop here is a loop
+	-- inside the trace of the walk that grew it, and what it comes to is one maximum either way.
+	local capacity = math.max(quads, self.capacity * 2)
 
 	local instances = instanceArray(capacity)
 	local runs = runArray(capacity * RUN_NUMBERS)
@@ -498,6 +497,32 @@ local function putCorners(instance, r)
 	instance.own = r.own
 end
 
+-- The box of a quad that is its own box, with no cut, no blur and no border: the four corners, the
+-- middle of the box and the arcs inside it, in one call. It is written in a function of its own so
+-- that `QuadBatch:quadFrom` opens a run and hands the request over with nothing else alive: the
+-- branch that opens one carried with every value of the box is more than the register allocator can
+-- coalesce -- see `openRun`. A glyph does not go through it, because a line of text is the hot
+-- path and `glyphFrom` writes the box itself rather than a call per glyph.
+---@param instance wonderland.ffi.wl_instance
+---@param r wonderland.QuadBatch.Request
+---@param scaleX number
+---@param scaleY number
+local function putBox(instance, r, scaleX, scaleY)
+	putCorners(instance, r)
+
+	-- The box a quad of two corners is cut against is the quad itself, which is what the shader maps
+	-- the picture across and measures a corner of it from.
+	instance.centreX, instance.centreY = (r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5
+
+	-- A quad that is not round and not spread says so in a cut of nought and a blur of nought, which
+	-- is what nearly every quad in a screen writes: it is written here as the halves they are rather
+	-- than narrowed by anything, because nought is nought in both.
+	instance.innerX = math.abs(r.right - r.left) * scaleX * 0.5
+	instance.innerY = math.abs(r.bottom - r.top) * scaleY * 0.5
+	instance.radius, instance.band, instance.blur = 0, 0, 0
+	instance.border = 0
+end
+
 -- The box a cut of a quad is measured against, for the request whose quad a clip cut down: the
 -- corners of a box are still the corners of the whole box. It is read in a function of its own
 -- because it is the rare case -- a quad that is its own box is nearly every round box -- and four
@@ -556,27 +581,13 @@ local function putCut(instance, r, scaleX, scaleY)
 
 	instance.innerX, instance.innerY = halfX - radius, halfY - radius
 
-	if radius > 0 then
-		instance.radius = toHalf(radius)
-	else
-		instance.radius = 0
-	end
-
-	if band == 1 then
-		instance.band = 0x3c00
-	elseif band > 0 then
-		instance.band = toHalf(band)
-	else
-		instance.band = 0
-	end
-
-	local blur = r.blur
-
-	if blur > 0 then
-		instance.blur = toHalf(blur)
-	else
-		instance.blur = 0
-	end
+	-- A value of nought, or one that is not a value, is the half nought: `toHalf` answers that
+	-- itself, so the three of them are written without a branch. A branch here is a side exit the
+	-- recorder starts a trace from for every round box of every frame, and the trace it starts
+	-- carries the rest of the frame -- which is longer than a trace may be.
+	instance.radius = toHalf(radius)
+	instance.band = toHalf(band)
+	instance.blur = toHalf(r.blur)
 
 	instance.border = math.max(0, math.min(255, math.floor(r.border + 0.5)))
 end
@@ -588,39 +599,21 @@ function QuadBatch:quadFrom()
 	local at = self.quads
 
 	if at >= self.capacity then
-		self:reserve(self.capacity + 1)
+		self:reserve(at + 1)
 	end
 
-	-- Opening the run here rather than through a call: a call made among the values a quad is
-	-- written from is one the recorder has to keep every one of them alive across, and enough
-	-- of them is more than it can coalesce. A run cannot overflow the array before a quad does,
-	-- since every run holds at least the quad that opened it.
+	-- The run is opened and the box written by calls made with nothing else alive: the branch that
+	-- opens a run is one the recorder keeps every value of the quad alive across, and enough of them
+	-- is more than the register allocator can coalesce -- which is why this path was never compiled.
+	-- A run cannot overflow the array before a quad does, since every run holds at least the quad
+	-- that opened it.
 	local texture = r.texture
 
 	if texture ~= self.texture then
-		local run = self.runCount * RUN_NUMBERS
-
-		self.runs[run + RUN_TEXTURE] = texture
-		self.runs[run + RUN_FIRST] = at
-		self.runCount = self.runCount + 1
-		self.texture = texture
+		self:openRun(texture)
 	end
 
-	local instance = self.instances[at]
-
-	putCorners(instance, r)
-
-	-- The box a quad of two corners is cut against is the quad itself, which is what the shader maps
-	-- the picture across and measures a corner of it from.
-	instance.centreX, instance.centreY = (r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5
-
-	-- A quad that is not round and not spread says so in a cut of nought and a blur of nought, which
-	-- is what nearly every quad in a screen writes: it is written here as the halves they are rather
-	-- than narrowed by anything, because nought is nought in both.
-	instance.innerX = math.abs(r.right - r.left) * self.scaleX * 0.5
-	instance.innerY = math.abs(r.bottom - r.top) * self.scaleY * 0.5
-	instance.radius, instance.band, instance.blur = 0, 0, 0
-	instance.border = 0
+	putBox(self.instances[at], r, self.scaleX, self.scaleY)
 
 	self.quads = at + 1
 end
@@ -649,6 +642,9 @@ function QuadBatch:glyphFrom()
 	local at = self.quads
 	local instance = self.instances[at]
 
+	-- The box is written here rather than by `putBox`: a glyph is the quad this call is made for
+	-- hundreds of times a frame, and a call of its own between the request and the instance is one
+	-- more snapshot in the loop that draws a line.
 	putCorners(instance, r)
 
 	instance.centreX, instance.centreY = (r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5

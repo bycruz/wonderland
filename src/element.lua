@@ -27,7 +27,7 @@ ffi.cdef [[
 		uint32_t run;                // the line it measured into, by handle
 		uint32_t valueRun;           // and the line what is typed into it measures into, for a
 		                             // field that is sized by it: see `element.GROWS`
-		uint32_t childFirst, childCount, nextSibling;  // the children, as a chain
+		uint32_t childFirst, childLast, childCount, nextSibling;  // the children, as a chain
 		uint32_t onclick, onmousemove, onmousedown, onmouseup, ondblclick, oninput, onsubmit, onchange;
 		uint32_t onpress, onpressend;      // what draws a press hears of it, before the click
 		uint32_t onscroll, oncontextmenu;  // the wheel and the bar of a box that scrolls, and the
@@ -353,10 +353,12 @@ end
 
 --- A box. It draws nothing until a style gives it something to draw, or a string gives
 --- it a line to draw.
----@return wonderland.Element
-function element.div()
-	return make()
-end
+---
+--- The constructor itself rather than a call of it: this is the call every element of every frame
+--- makes, and a frame of a box's own between the view and the arena is a call the interpreter makes
+--- per element for nothing.
+---@type fun(): wonderland.Element
+element.div = make
 
 --- A line of text, sized by the font it is drawn in. It is an element like any other, so
 --- a string handed to `children` becomes one of these.
@@ -401,32 +403,14 @@ function element.from(value)
 	return intoElement(value)
 end
 
---- The last child of an element, as the index the element is: nought where it has none.
----
---- An index rather than the element or nothing, because what it is for is the loop that adds
---- children, and that loop is one shape to compile only if the value it walks along is one type from
---- the first turn to the last: a value that is nothing on one turn and an element on the next is a
---- loop the recorder gives up on -- see `link`.
----@param self wonderland.Element
-local function lastChild(self)
-	local index = self.childFirst
-
-	while index ~= 0 do
-		local nextSibling = pointers[index].nextSibling
-
-		if nextSibling == 0 then
-			return index
-		end
-
-		index = nextSibling
-	end
-
-	return 0
-end
-
 --- Adds one child after another, both as the indices they are: the index nought is the first child
 --- rather than a child that is nothing, which is what keeps the value the loop walks along a number
 --- the whole way round.
+---
+--- The last child is kept on the element as it is added rather than found by walking the chain when
+--- the next one arrives: a box given its children a call at a time -- the row that adds a name and
+--- then a number -- would otherwise walk the chain a call, and a walk of a chain is a loop the
+--- recorder gives up on where it is called from the loop a view builds its tree in.
 ---@param parent wonderland.Element
 ---@param after number # The index of the child it follows, nought for the first
 ---@param child wonderland.Element
@@ -437,9 +421,34 @@ local function link(parent, after, child)
 		pointers[after].nextSibling = child.index
 	end
 
+	parent.childLast = child.index
 	parent.childCount = parent.childCount + 1
 
 	return child.index
+end
+
+--- Adds one value after another as children: a table is a list and is taken apart, anything else is
+--- one child of its own.
+---
+--- A function rather than a loop written into `children`, because the walk of a list is a loop, and
+--- a loop written into `children` is one inside whatever loop the view is building its tree in --
+--- which is a trace the recorder gives up on. A call of its own is a loop it can record.
+---@param parent wonderland.Element
+---@param after number # The index of the child it follows, nought for the first
+---@param value wonderland.IntoElement | wonderland.IntoElement[]
+---@return number # The last child it added, which is what the next value follows
+local function addValue(parent, after, value)
+	if type(value) == "table" then
+		local list = value --[[@as wonderland.IntoElement[]]
+
+		for at = 1, #list do
+			after = link(parent, after, intoElement(list[at] --[[@as wonderland.IntoElement]]))
+		end
+
+		return after
+	end
+
+	return link(parent, after, intoElement(value))
 end
 
 -- ────────────────────────────────────────────────────────────────
@@ -507,42 +516,72 @@ function methods:children(...)
 		error("This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for")
 	end
 
-	local after = lastChild(self)
+	-- The child the next one follows: kept on the element as children are added, so a box given
+	-- its children a call at a time costs no walk of the chain it already has.
+	local after = self.childLast
+
+	-- How many values were given is read once and each is added by a call of its own. Written out
+	-- rather than walked by `select(index, ...)`, because a vararg loop is a function the recorder
+	-- blacklists -- and this one builds the tree of every frame, so blacklisting it is every view
+	-- running in the interpreter. Eight is more children than a call is written out for; a screen
+	-- that passes more walks them, which is the same walk the calls above make without a loop.
 	local given = select("#", ...)
 
-	-- One list is what nearly every call passes, and reaching it without `select` is a C call
-	-- fewer for it: see below for what a list is walked with rather than `ipairs`.
 	if given == 1 then
-		local value = ...
-
-		if type(value) == "table" then
-			local list = value --[[@as wonderland.IntoElement[]]
-
-			for at = 1, #list do
-				after = link(self, after, intoElement(list[at] --[[@as wonderland.IntoElement]]))
-			end
-
-			return self
-		end
-
-		link(self, after, intoElement(value))
-
-		return self
-	end
-
-	-- A list is walked by index rather than with `ipairs`: the iterator is a call into C for
-	-- every child, and a repaint's tree is made of children.
-	for index = 1, given do
-		local value = select(index, ...)
-
-		if type(value) == "table" then
-			local list = value --[[@as wonderland.IntoElement[]]
-
-			for at = 1, #list do
-				after = link(self, after, intoElement(list[at] --[[@as wonderland.IntoElement]]))
-			end
-		else
-			after = link(self, after, intoElement(value))
+		local first = ...
+		addValue(self, after, first)
+	elseif given == 2 then
+		local first, second = ...
+		after = addValue(self, after, first)
+		addValue(self, after, second)
+	elseif given == 3 then
+		local first, second, third = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		addValue(self, after, third)
+	elseif given == 4 then
+		local first, second, third, fourth = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		after = addValue(self, after, third)
+		addValue(self, after, fourth)
+	elseif given == 5 then
+		local first, second, third, fourth, fifth = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		after = addValue(self, after, third)
+		after = addValue(self, after, fourth)
+		addValue(self, after, fifth)
+	elseif given == 6 then
+		local first, second, third, fourth, fifth, sixth = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		after = addValue(self, after, third)
+		after = addValue(self, after, fourth)
+		after = addValue(self, after, fifth)
+		addValue(self, after, sixth)
+	elseif given == 7 then
+		local first, second, third, fourth, fifth, sixth, seventh = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		after = addValue(self, after, third)
+		after = addValue(self, after, fourth)
+		after = addValue(self, after, fifth)
+		after = addValue(self, after, sixth)
+		addValue(self, after, seventh)
+	elseif given == 8 then
+		local first, second, third, fourth, fifth, sixth, seventh, eighth = ...
+		after = addValue(self, after, first)
+		after = addValue(self, after, second)
+		after = addValue(self, after, third)
+		after = addValue(self, after, fourth)
+		after = addValue(self, after, fifth)
+		after = addValue(self, after, sixth)
+		after = addValue(self, after, seventh)
+		addValue(self, after, eighth)
+	else
+		for index = 1, given do
+			after = addValue(self, after, select(index, ...))
 		end
 	end
 

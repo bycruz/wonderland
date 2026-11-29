@@ -143,13 +143,6 @@ local function colourOf(colour)
 	return 0xffffffff
 end
 
---- Where a point is in the frame's own coordinates: what the frame's vertices are written in.
----@param pos number
----@param screenSize number
-local function toNDC(pos, screenSize)
-	return (pos / (screenSize * 0.5)) - 1.0
-end
-
 --- The corners of a circle, as a shape of as many sides.
 ---@param x number
 ---@param y number
@@ -293,12 +286,12 @@ local function fan(self, points, colour)
 	end
 
 	local batch, z, white = store.batch, store.z, store.white
-	local windowWidth, windowHeight = store.windowWidth, store.windowHeight
+	local halfWidth, halfHeight = store.halfWidth, store.halfHeight
 
 	for at = 1, count - 2 do
-		batch:triangle(toNDC(moved[1], windowWidth), -toNDC(moved[2], windowHeight),
-			toNDC(moved[at * 2 + 1], windowWidth), -toNDC(moved[at * 2 + 2], windowHeight),
-			toNDC(moved[at * 2 + 3], windowWidth), -toNDC(moved[at * 2 + 4], windowHeight), z, colour,
+		batch:triangle(moved[1] / halfWidth - 1.0, 1.0 - moved[2] / halfHeight,
+			moved[at * 2 + 1] / halfWidth - 1.0, 1.0 - moved[at * 2 + 2] / halfHeight,
+			moved[at * 2 + 3] / halfWidth - 1.0, 1.0 - moved[at * 2 + 4] / halfHeight, z, colour,
 			white)
 	end
 
@@ -329,8 +322,8 @@ Canvas.__index = Canvas
 ---@class wonderland.Canvas.Store
 ---@field batch wonderland.QuadBatch
 ---@field clip wonderland.plugin.UI.Clip
----@field windowWidth number
----@field windowHeight number
+---@field halfWidth number # Half the window, which a point is divided by to reach the frame's coordinates
+---@field halfHeight number
 ---@field left number
 ---@field top number
 ---@field z number
@@ -361,7 +354,9 @@ function Canvas:draw(batch, clip, windowWidth, windowHeight, left, top, width, h
 	local store = self.store
 
 	store.batch, store.clip = batch, clip
-	store.windowWidth, store.windowHeight = windowWidth, windowHeight
+	-- Half the window rather than the window: a point is divided by it to reach the frame's own
+	-- coordinates, and half of a size does not change between one shape of a frame and the next.
+	store.halfWidth, store.halfHeight = windowWidth * 0.5, windowHeight * 0.5
 	store.left, store.top, store.z, store.white = left, top, z, white
 
 	self.width, self.height = width, height
@@ -391,6 +386,7 @@ function Canvas:rect(x, y, width, height, colour, radius)
 	local left, top = store.left + x, store.top + y
 	local right, bottom = left + width, top + height
 	local clip = store.clip
+	local halfWidth, halfHeight = store.halfWidth, store.halfHeight
 
 	-- A shape that is nowhere near the clip is not drawn, and one that is in it whole is drawn as
 	-- it is: most shapes of most frames are one of those, and neither costs the cutting.
@@ -405,8 +401,11 @@ function Canvas:rect(x, y, width, height, colour, radius)
 		local batch = store.batch
 		local r = batch.request
 
-		r.left, r.top = toNDC(left, store.windowWidth), -toNDC(top, store.windowHeight)
-		r.right, r.bottom = toNDC(right, store.windowWidth), -toNDC(bottom, store.windowHeight)
+		-- A division and a subtract a corner rather than a call a corner: a shape of a canvas is
+		-- drawn in the trace of the loop that draws it, and a helper called eight times a rectangle
+		-- is the line the profiler reads as interpreted.
+		r.left, r.top = left / halfWidth - 1.0, 1.0 - top / halfHeight
+		r.right, r.bottom = right / halfWidth - 1.0, 1.0 - bottom / halfHeight
 		r.z, r.colour, r.texture = store.z, rgba, store.white
 		r.uv0, r.uv1 = 0, 0xFFFFFFFF
 		r.own, r.blur, r.border, r.spread = 0, 0, 0, 0
@@ -433,16 +432,16 @@ function Canvas:rect(x, y, width, height, colour, radius)
 	local batch = store.batch
 	local r = batch.request
 
-	r.left, r.top = toNDC(drawnLeft, store.windowWidth), -toNDC(drawnTop, store.windowHeight)
-	r.right, r.bottom = toNDC(drawnRight, store.windowWidth), -toNDC(drawnBottom, store.windowHeight)
+	r.left, r.top = drawnLeft / halfWidth - 1.0, 1.0 - drawnTop / halfHeight
+	r.right, r.bottom = drawnRight / halfWidth - 1.0, 1.0 - drawnBottom / halfHeight
 	r.z, r.colour, r.texture = store.z, rgba, store.white
 	r.uv0, r.uv1 = 0, 0xFFFFFFFF
 	r.own, r.blur, r.border, r.spread = 0, 0, 0, 0
 
 	if radius ~= nil and radius > 0 then
 		r.radius, r.band, r.hasBand, r.hasBox = radius, 1, 1, 1
-		r.boxLeft, r.boxTop = toNDC(left, store.windowWidth), -toNDC(top, store.windowHeight)
-		r.boxRight, r.boxBottom = toNDC(right, store.windowWidth), -toNDC(bottom, store.windowHeight)
+		r.boxLeft, r.boxTop = left / halfWidth - 1.0, 1.0 - top / halfHeight
+		r.boxRight, r.boxBottom = right / halfWidth - 1.0, 1.0 - bottom / halfHeight
 
 		batch:roundQuadFrom()
 	else

@@ -145,6 +145,9 @@ Font.__index = Font
 ---@field line number # Which line of the string it is on, from nought
 ---@field from number # The byte of the string it starts at, from one, as Lua counts strings
 ---@field to number
+---@field base number # The byte its line starts at, from one
+---@field index number # Which character of the decoded buffer it starts at, from nought
+---@field chars number # How many characters of that buffer it draws
 ---@field shaped wonderland.font.Shaped?
 
 ---@param primary wonderland.font.Atlas
@@ -189,25 +192,47 @@ end
 
 --- The face that draws a character: the ones already read, then the ones after them one at a time,
 --- and the font's own face for a character none of them draws -- drawn as its missing glyph.
+---
+--- The chain's first face draws nearly every character, so that is answered before any loop is
+--- entered: a loop here is a loop in the middle of a measurement, which is a trace the recorder
+--- gives up on. What the first face does not draw -- a fallback, or a character no face draws --
+--- is `atlasAfter`, once a character.
 ---@param codepoint number
 ---@return wonderland.font.Atlas
 function Font:atlasFor(codepoint)
-	for _, atlas in ipairs(self.atlases) do
-			if atlas:hasGlyph(codepoint) then
-				return atlas
-			end
+	local first = self.atlases[1]
+
+	if first:hasGlyph(codepoint) then
+		return first
+	end
+
+	return self:atlasAfter(codepoint)
+end
+
+--- The faces after the first that draw a character, reading fallbacks until one of them does.
+---@param codepoint number
+---@return wonderland.font.Atlas
+function Font:atlasAfter(codepoint)
+	local atlases = self.atlases
+
+	for index = 2, #atlases do
+		local atlas = atlases[index]
+
+		if atlas:hasGlyph(codepoint) then
+			return atlas
 		end
+	end
 
 	while #self.pending > 0 do
 		local fallback = table.remove(self.pending, 1)
 		local face = self.load(fallback[1], fallback[2])
 
 		if face ~= nil then
-			local atlas = Atlas.new(face, self.atlases[1].pixelHeight, {
-			pictures = self.atlases[1].pictures,
+			local atlas = Atlas.new(face, atlases[1].pixelHeight, {
+				pictures = atlases[1].pictures,
 			})
 
-			self.atlases[#self.atlases + 1] = atlas
+			atlases[#atlases + 1] = atlas
 
 			if atlas:hasGlyph(codepoint) then
 				return atlas
@@ -215,7 +240,7 @@ function Font:atlasFor(codepoint)
 		end
 	end
 
-	return self.atlases[1]
+	return atlases[1]
 end
 
 --- Where a character is drawn from and where it was packed. Kept: one lookup a character the first
@@ -237,76 +262,130 @@ function Font:glyphFor(codepoint)
 	return entry
 end
 
---- How many characters a line of a string holds, without placing any of them.
----@param text string
----@param from number
----@param to number
----@return number
-local function countOf(text, from, to)
-	local count, at = 0, from
+-- The characters of the line being measured, and the byte each of them starts at: what every pass
+-- over a line reads instead of decoding the string again. A line is measured once and kept, but a
+-- view being built measures hundreds of new lines at a time, and a `utf8.decode` call a character
+-- is a loop inside the measurement's loop -- which is a trace the recorder gives up on ("inner
+-- loop in root trace"). One pass decodes the line into these buffers, and the passes after it read
+-- characters and bytes as numbers.
+--
+-- They are kept between measurements and grown for a string longer than the last one: a
+-- measurement allocates neither tables nor buffers of its own.
+local decodeRoom = 0
+---@type ffi.cdata*
+local decodeCodepoints, decodeStarts
 
-	while at <= to do
-		local _, after = utf8.decode(text, at)
+--- Grows the decoded-character buffers to hold a string this many bytes long.
+---@param bytes number
+local function reserveDecode(bytes)
+	if bytes < decodeRoom then
+		return
+	end
+
+	local size = decodeRoom > 0 and decodeRoom or 256
+
+	while size < bytes + 1 do
+		size = size * 2
+	end
+
+	decodeCodepoints = ffi.new("uint32_t[?]", size)
+	decodeStarts = ffi.new("uint32_t[?]", size)
+	decodeRoom = size
+end
+
+--- Every character of a string, decoded once into the buffers above: the codepoint of each and the
+--- byte it starts at, and one past the last byte in the entry after the last character. What comes
+--- back is how many characters the string holds.
+---@param text string
+---@return number
+local function decode(text)
+	local bytes = #text
+
+	reserveDecode(bytes)
+
+	local codepoints, starts = decodeCodepoints, decodeStarts
+	local at, count = 1, 0
+
+	while at <= bytes do
+		local codepoint, after = utf8.decode(text, at)
+
+		codepoints[count] = codepoint
+		starts[count] = at
 		count = count + 1
 		at = after
 	end
 
+	starts[count] = bytes + 1
+
 	return count
 end
 
---- Cuts one line into the pieces one face draws of it and shapes each piece with that face: joining
---- and kerning are decisions a font makes about the letters beside each other, so a piece has to be
---- the whole of what one face draws. A piece whose face cannot be shaped is measured a character at
---- a time. The pieces go into an array the font keeps, so nothing here is allocated.
+--- Cuts a string into the pieces one face draws of it and shapes each piece with that face: joining
+--- and kerning are decisions a font makes about the letters beside each other, so a piece has to
+--- be the whole of what one face draws. A piece whose face cannot be shaped is measured a character
+--- at a time. The pieces go into an array the font keeps, so nothing here is allocated.
+---
+--- The characters come from the decoded buffer rather than from another walk of the string: this is
+--- one flat pass over them, and the piece bookkeeping is a comparison each rather than a decode.
 ---@param self wonderland.font.Font
 ---@param text string
----@param from number
----@param to number
----@param line number
-local function shapeLine(self, text, from, to, line)
-	local pieces, at, count, glyphs = self.pieces, from, self.piecesAt, 0
+---@param count number # How many characters the string holds
+---@return number glyphs # How many glyphs the pieces come to
+---@return number lines # How many lines the string is
+local function shapeAll(self, text, count)
+	local codepoints, starts = decodeCodepoints, decodeStarts
+	local pieces, pieceCount, glyphs = self.pieces, 0, 0
+	local line, lineBase = 0, 1
 
-	while at <= to do
-		local codepoint, after = utf8.decode(text, at)
-		local atlas = self:glyphFor(codepoint).atlas
-		local piece = count > 0 and pieces[count] or nil
+	for at = 0, count - 1 do
+		local codepoint = codepoints[at]
 
-		if piece == nil or piece.atlas ~= atlas or piece.line ~= line then
-			count = count + 1
-			piece = pieces[count]
+		if codepoint == 10 then
+			-- A line break is no glyph, and the line after it starts at the byte after it.
+			line = line + 1
+			lineBase = starts[at + 1]
+		else
+			local atlas = self:glyphFor(codepoint).atlas
+			local piece = pieceCount > 0 and pieces[pieceCount] or nil
 
-			if piece == nil then
-				piece = {}
-				pieces[count] = piece
+			if piece == nil or piece.atlas ~= atlas or piece.line ~= line then
+				pieceCount = pieceCount + 1
+				piece = pieces[pieceCount]
+
+				if piece == nil then
+					piece = {}
+					pieces[pieceCount] = piece
+				end
+
+				piece.atlas, piece.line, piece.from, piece.shaped = atlas, line, starts[at], nil
+				piece.base, piece.index, piece.chars = lineBase, at, 0
 			end
 
-			piece.atlas, piece.line, piece.from, piece.shaped = atlas, line, at, nil
+			piece.to = starts[at + 1] - 1
+			piece.chars = piece.chars + 1
 		end
-
-		piece.to = after - 1
-		at = after
 	end
 
-	self.piecesAt = count
+	self.piecesAt = pieceCount
 
-	for index = 1, count do
-			local piece = pieces[index]
-			local shaped = piece.shaped
+	for index = 1, pieceCount do
+		local piece = pieces[index]
+		local shaped = piece.shaped
 
-			if shaped == nil and reader.shapes(piece.atlas.face) then
-				-- The whole of a line is shaped as the string it is rather than as a copy of it: a
-				-- line in one face is the common case, and it is a string the collector does not
-				-- pay for on every line of new text.
-				local whole = piece.from == 1 and piece.to == #text
-				shaped = reader.shape(piece.atlas.face, whole and text or text:sub(piece.from, piece.to),
-					self.pixelHeight)
-				piece.shaped = shaped
-			end
-
-			glyphs = glyphs + (shaped ~= nil and #shaped.glyphs or countOf(text, piece.from, piece.to))
+		if shaped == nil and reader.shapes(piece.atlas.face) then
+			-- The whole of a line is shaped as the string it is rather than as a copy of it: a
+			-- line in one face is the common case, and it is a string the collector does not
+			-- pay for on every line of new text.
+			local whole = piece.from == 1 and piece.to == #text
+			shaped = reader.shape(piece.atlas.face, whole and text or text:sub(piece.from, piece.to),
+				self.pixelHeight)
+			piece.shaped = shaped
 		end
 
-	return glyphs
+		glyphs = glyphs + (shaped ~= nil and #shaped.glyphs or piece.chars)
+	end
+
+	return glyphs, line + 1
 end
 
 --- Where every glyph of a line goes, measured once and kept. A width cuts each line to it, with
@@ -357,41 +436,26 @@ function Font:getRun(text, maxWidth)
 
 	-- How many lines the string is and how many glyphs they come to, counted from the shaped pieces
 	-- rather than the characters: a ligature is one glyph of two characters. Both arrays are made
-	-- once, before anything is placed.
+	-- once, before anything is placed. The string is read once, into the decoded-character buffers:
+	-- every pass after this one reads numbers rather than decoding the string again.
 	self.piecesAt = 0
 
-	local lineCount, glyphCount, scan = 1, 0, 1
-
-	while true do
-		local newline = text:find("\n", scan, true)
-		local last = (newline or #text + 1) - 1
-
-		glyphCount = glyphCount + shapeLine(self, text, scan, last, lineCount - 1)
-
-		if newline == nil then
-			break
-		end
-
-		lineCount = lineCount + 1
-		scan = newline + 1
-	end
+	local characters = decode(text)
+	local glyphCount, lineCount = shapeAll(self, text, characters)
 
 	---@type ffi.cdata*?
 	local array = glyphCount > 0 and ffi.new("wl_glyph[?]", glyphCount) or nil
 	local lines = ffi.new("wl_line[?]", lineCount)
 	local lineStep = math.floor(self.lineHeight + 0.5)
 	local pieces, piecesAt = self.pieces, self.piecesAt
+	local codepoints, starts = decodeCodepoints, decodeStarts
 	local pieceAt = 1
-	local widest, written, drawn, start = 0, 0, 0, 1
+	local widest, written, drawn = 0, 0, 0
+	local ascent = math.floor(self.ascent + 0.5)
 
 	for line = 0, lineCount - 1 do
-			local newline = text:find("\n", start, true)
-			local last = (newline or #text + 1) - 1
-			local baseline = math.floor(self.ascent + 0.5) + line * lineStep
+			local baseline = ascent + line * lineStep
 			local first = written
-			-- Bytes are counted from the start of the line, not of the string: that is how a caret is
-			-- counted -- a line and a byte of it, and nothing about the lines around it.
-			local base = start - 1
 			local pen, rtl, ltrBytes = 0.0, 0, 0
 
 			-- The pieces of this line, in the order they are read: where a glyph goes and how far it
@@ -400,6 +464,9 @@ function Font:getRun(text, maxWidth)
 			while pieceAt <= piecesAt and pieces[pieceAt].line == line do
 				local piece = pieces[pieceAt]
 				local atlas, shaped = piece.atlas, piece.shaped
+				-- Bytes are counted from the start of the line, not of the string: that is how a caret is
+				-- counted -- a line and a byte of it, and nothing about the lines around it.
+				local base = piece.base - 1
 
 				if shaped ~= nil then
 					local glyphs = shaped.glyphs
@@ -441,10 +508,13 @@ function Font:getRun(text, maxWidth)
 						ltrBytes = ltrBytes + (piece.to - piece.from + 1)
 					end
 				else
-					local at = piece.from
+					-- The characters of this piece come from the decoded buffer, where each is a
+					-- number and its byte: decoding the string here would be a loop inside the
+					-- placement's loop, which is a trace the recorder gives up on.
+					local index = piece.index
 
-					while at <= piece.to do
-						local codepoint, after = utf8.decode(text, at)
+					for offset = 0, piece.chars - 1 do
+						local codepoint = codepoints[index + offset]
 						local phase, x = atlas:phaseOf(pen)
 						local glyph = atlas:glyph(codepoint, phase)
 						local into = assert(array)[written]
@@ -456,12 +526,11 @@ function Font:getRun(text, maxWidth)
 						packUv(into, glyph)
 						into.pen, into.advance = pen, glyph.advance
 						into.texture = glyph.texture
-						into.cluster = at - 1 - base
+						into.cluster = starts[index + offset] - 1 - base
 						into.own = glyph.colour and 1 or 2
 
 						pen = pen + glyph.advance
 						written = written + 1
-						at = after
 					end
 				end
 
@@ -553,8 +622,6 @@ function Font:getRun(text, maxWidth)
 			if width > widest then
 				widest = width
 			end
-
-			start = last + 2
 		end
 
 	nextRunId = nextRunId + 1
@@ -634,6 +701,16 @@ function Font:releaseAtlases()
 	self.piecesAt = 0
 end
 
+--- The rest of a chain's atlases, flushed: a chain has one face almost every time, and that one
+--- is flushed without a loop by its caller. The loop lives here so a loop is not entered from the
+--- frame's recording -- see `Atlas:flush` and `flushRest` there.
+---@param atlases wonderland.font.Atlas[]
+local function flushRest(atlases)
+	for index = 2, #atlases do
+		atlases[index]:flush()
+	end
+end
+
 --- What has been packed since the last frame, put into the pictures the screen samples, and the
 --- pictures of a font that no screen has drawn in for a while given back.
 ---
@@ -660,9 +737,14 @@ function Font:flush(frame, unusedFor)
 	end
 
 	local atlases = self.atlases
+	local first = atlases[1]
 
-	for index = 1, #atlases do
-		atlases[index]:flush()
+	if first ~= nil then
+		first:flush()
+	end
+
+	if #atlases > 1 then
+		flushRest(atlases)
 	end
 end
 

@@ -281,8 +281,10 @@ function RenderPlugin:upload(ctx)
 			frame.instanceCapacity = ctx.instanceCapacity
 		end
 
-		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances)
-		device.queue:writeBuffer(frame.corner, ffi.sizeof("wl_corner") * QuadBatch.CORNERS, ctx.corners)
+		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances,
+			nil, ctx.instanceCapacity)
+		device.queue:writeBuffer(frame.corner, ffi.sizeof("wl_corner") * QuadBatch.CORNERS,
+			ctx.corners, nil, ffi.sizeof("wl_corner") * QuadBatch.CORNERS)
 		frame.version = ctx.version
 	end
 
@@ -676,6 +678,63 @@ function RenderPlugin:ensureReadback(capture)
 	return capture.buffer
 end
 
+--- What the app draws itself into the frame's command buffer, before the screen: a pass of the
+--- app's is a pass of this frame, so nothing about what the frame samples has to be waited for --
+--- the queue draws the passes of one buffer in the order they were recorded.
+---
+--- A function of its own rather than a loop in `recordFrame`: the frame's recording is a long run
+--- of hood calls, and a loop inside it is a trace the recorder starts at the loop and then follows
+--- into every call it makes, which is the "trace too long" that leaves the frame in the
+--- interpreter. A loop of its own is a trace of its own.
+---@param self wonderland.plugin.Render
+---@param encoder hood.CommandEncoder
+local function drawTargets(self, encoder)
+	local targets = self.targets
+
+	for index = 1, #targets do
+		local target_ = targets[index]
+
+		target_.draw(encoder, target_.surface.view, target_.width, target_.height)
+	end
+end
+
+--- The runs of the frame's batch, drawn in the order the walk wrote them: every quad of a run
+--- samples the picture the run names, so the bind group changes between runs and not between
+--- quads -- and the picture's own bands are read by the shader from the id each instance carries.
+--- A line of text is one run and one draw call, and a screen of pictures is as many as it has of
+--- them.
+---
+--- What is drawn is the four corners every quad is, once for each of the run's instances, so the
+--- instance buffer is bound at the run rather than the frame: the offset is what the corners of
+--- this run's quads are written from. The backend with no `firstInstance` is why it is an offset
+--- rather than a first instance, and an offset is what both of them take.
+---
+--- A function of its own for the reason `drawTargets` is one: the loop is the trace, and the hood
+--- calls around it stay out of it.
+---@param self wonderland.plugin.Render
+---@param ctx wonderland.plugin.Render.Context
+---@param encoder hood.CommandEncoder
+---@param frame wonderland.plugin.Render.Frame
+local function drawRuns(self, ctx, encoder, frame)
+	local manager = assert(self.sharedResources).textureManager
+	local runs = assert(ctx.quadRuns)
+	local count = ctx.runCount
+
+	for run = 0, count - 1 do
+		local at = run * QuadBatch.RUN_NUMBERS
+		local texture = runs[at + QuadBatch.RUN_TEXTURE]
+		local first = runs[at + QuadBatch.RUN_FIRST]
+		-- Where this run ends: the quad the next one starts at, or the end of the frame.
+		local after = run + 1 < count
+				and runs[at + QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST]
+			or ctx.quads
+
+		encoder:setBindGroup(0, manager:bindGroup(texture))
+		encoder:setVertexBuffer(1, assert(frame.instance), first * QuadBatch.INSTANCE_SIZE)
+		encoder:drawIndexed(6, after - first, 0, 0, 0)
+	end
+end
+
 --- Records one frame of whatever the context was last told to draw.
 ---@param ctx wonderland.plugin.Render.Context
 ---@param encoder hood.CommandEncoder
@@ -697,14 +756,8 @@ function RenderPlugin:recordFrame(ctx, encoder, target, width, height, depthView
 		shared.textureManager:flush(encoder)
 	end
 
-	-- What the app draws itself goes into the frame's own command buffer, before the screen: a pass
-	-- of the app's is a pass of this frame, so nothing about what the frame samples has to be waited
-	-- for -- the queue draws the passes of one buffer in the order they were recorded.
-	for index = 1, #self.targets do
-		local target_ = self.targets[index]
-
-		target_.draw(encoder, target_.surface.view, target_.width, target_.height)
-	end
+	-- What the app draws itself, before the screen: see `drawTargets`.
+	drawTargets(self, encoder)
 
 	-- What the pass is described by is kept and written into rather than made a table a frame: the
 	-- description is the same every frame but for the two views it draws into, and a frame that makes
@@ -746,32 +799,9 @@ function RenderPlugin:recordFrame(ctx, encoder, target, width, height, depthView
 	encoder:setVertexBuffer(0, frame.corner)
 	encoder:setIndexBuffer(ctx.quadIndex, "u16")
 
-	-- A run at a time, in the order the walk wrote them: every quad of a run samples the picture
-	-- the run names, so the bind group changes between runs and not between quads -- and the
-	-- picture's own bands are read by the shader from the id each instance carries. A line of text
-	-- is one run and one draw call, and a screen of pictures is as many as it has of them.
-	--
-	-- What is drawn is the four corners every quad is, once for each of the run's instances, so the
-	-- instance buffer is bound at the run rather than the frame: the offset is what the corners of
-	-- this run's quads are written from. The backend with no `firstInstance` is why it is an offset
-	-- rather than a first instance, and an offset is what both of them take.
+	-- A run at a time, in the order the walk wrote them: see `drawRuns`.
 	if ctx.runCount > 0 then
-		local manager = assert(self.sharedResources).textureManager
-		local runs = assert(ctx.quadRuns)
-
-		for run = 0, ctx.runCount - 1 do
-			local at = run * QuadBatch.RUN_NUMBERS
-			local texture = runs[at + QuadBatch.RUN_TEXTURE]
-			local first = runs[at + QuadBatch.RUN_FIRST]
-			-- Where this run ends: the quad the next one starts at, or the end of the frame.
-			local after = run + 1 < ctx.runCount
-					and runs[at + QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST]
-				or ctx.quads
-
-			encoder:setBindGroup(0, manager:bindGroup(texture))
-			encoder:setVertexBuffer(1, assert(frame.instance), first * QuadBatch.INSTANCE_SIZE)
-			encoder:drawIndexed(6, after - first, 0, 0, 0)
-		end
+		drawRuns(self, ctx, encoder, frame)
 	end
 
 	encoder:endRendering()
@@ -821,7 +851,16 @@ function RenderPlugin:retarget(window)
 	end
 
 	if ctx.target then
-		return true
+		-- A target is the frame being built. One that names another swapchain than the context
+		-- has is a target a resize has since replaced, and its view went with that swapchain:
+		-- nothing can be drawn into it, so it is dropped and this frame takes an image of the
+		-- swapchain there is now.
+		---@diagnostic disable-next-line: undefined-field
+		if ctx.target.swapchain == ctx.swapchain then
+			return true
+		end
+
+		ctx.target, ctx.targetView = nil, nil
 	end
 
 	if ctx.surfaceLost then
@@ -887,6 +926,13 @@ end
 ---@param ctx wonderland.plugin.Render.Context
 ---@return boolean resized # Whether there is a swapchain this frame can be drawn into
 function RenderPlugin:resize(ctx)
+	-- What a frame taken and not drawn yet holds is an image of the swapchain that is about to be
+	-- replaced, and the view it draws through is that swapchain's own: it goes with the swapchain,
+	-- so it is let go here rather than after a frame has drawn into a view that no longer exists.
+	-- Nothing is waiting on the image: the swapchain is destroyed below, which waits the queue
+	-- idle and retires everything acquired from it.
+	ctx.target, ctx.targetView = nil, nil
+
 	local windowCtx = assert(self.windowPlugin:getContext(ctx.window))
 	local swapchain = windowCtx.surface:configure(self:getDevice(), {
 		presentMode = self.presentMode,
@@ -942,6 +988,15 @@ end
 ---@return boolean drawn # false when there was nothing to draw into
 function RenderPlugin:draw(ctx)
 	if ctx.window.visible == false then
+		-- A frame that took a target and cannot be presented leaves its swapchain image acquired
+		-- and never shown, so that slot would never be safe to acquire again. The swapchain is
+		-- left behind instead: the frame that shows the window again makes another one.
+		if ctx.target and ctx.swapchain then
+			ctx.swapchain.stale = true
+		end
+
+		ctx.target, ctx.targetView = nil, nil
+
 		return false
 	end
 
