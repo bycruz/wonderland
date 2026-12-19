@@ -39,6 +39,7 @@ local styleArena = style.arena
 -- And the same styles as references, which is what a slot is read as: reading one out of the
 -- array is a reference made for the reading, and a build reads a few per element. See `refs` in
 -- `wonderland.style`.
+---@type table<number, wonderland.StyleSlot>
 local styleRefs = style.refs
 
 ffi.cdef [[
@@ -171,7 +172,7 @@ assert(ffi.offsetof("wl_node", "styleFlags") == ffi.offsetof("wl_style", "flags"
 --- scrolls keeps beside its nodes.
 local STYLE_COPY = ffi.offsetof("wl_style", "barWidth")
 
-local nodeArray = ffi.typeof("wl_node[?]")
+local nodeArray = ffi.typeof("wl_node[?]") --[[@as fun(capacity: number): ffi.array<wonderland.Node>]]
 local barArray = ffi.typeof("wl_bar[?]")
 local recordArray = ffi.typeof("wl_record[?]")
 -- Whether every solve is written to the log, which is a question asked of the environment once
@@ -193,7 +194,7 @@ local layout = {}
 
 --- One node of a laid out screen, as the struct it is. The language server cannot see
 --- an ffi.cdef, so the fields are spelled out here: it is the only way to get them checked.
----@class wonderland.Node: ffi.cdata*
+---@class wonderland.Node: wl_node
 ---@field wantWidth number
 ---@field wantHeight number
 ---@field widthUnit number
@@ -269,72 +270,84 @@ local layout = {}
 ---@field fontWeight number
 ---@field fontItalic number
 ---@field ellipsis number
-
 --- What a screen is laid out against. A real window has more than this and a headless
 --- screen has less; both are laid out by their size, the redraw flag is how the ui asks for
 --- another frame, the cursor is there to be pointed with when there is one, and `visible` says
 --- whether the window is on screen at all -- false while it is hidden or minimized, and nil on a
 --- window that does not track it, which is one that is shown. A frame is not drawn for a window
 --- that is not on screen; see `wonderland.plugin.UI:frame`.
----@alias wonderland.RenderWindow { width: number, height: number, shouldRedraw: boolean?, frameAsked: boolean?, visible: boolean?, setCursor: (fun(self: any, shape: string))?, resetCursor: (fun(self: any))?, cursors: table<string, boolean>?, refreshRate: (fun(self: any): number?)?, displayRate: number|false|nil }
+---@interface wonderland.RenderWindow
+---@field width number
+---@field height number
+---@field shouldRedraw boolean? # Set when the screen asks for another frame
+---@field frameAsked boolean? # The frame the ui asked for is still due
+---@field visible boolean? # False while hidden or minimized; nil when the window does not track it
+---@field setCursor (fun(self: wonderland.RenderWindow, shape: string))?
+---@field resetCursor (fun(self: wonderland.RenderWindow))?
+---@field cursors table<string, boolean>?
+---@field captureTouch (fun(self: wonderland.RenderWindow, hold: number?, id: number?): boolean?)?
+---@field setTextInput (fun(self: wonderland.RenderWindow, enabled: boolean))?
+---@field refreshRate (fun(self: wonderland.RenderWindow): number?)?
+---@field displayRate number|false|nil
 
 ---@class wonderland.layout
 ---@field new fun(capacity: number?): wonderland.Layout.Screen
 ---@field screen fun(element: wonderland.Element, width: number, height: number): wonderland.Layout.Screen
 
 ---@class wonderland.Layout.Screen
----@field nodes wonderland.Node[] # The node array itself
----@field childIndices ffi.cdata* # uint32_t, one run per node
----@field bars ffi.cdata* # `wl_bar` per node, for the ones that scroll
----@field records ffi.cdata* # `wl_record` per node: what each was built from
+---@field nodes ffi.ptr<wonderland.Node> # The node array itself
+---@field childIndices ffi.ptr<ffi.uint32_t> # One run per node
+---@field bars ffi.ptr<wl_bar> # Per node, for the ones that scroll
+---@field barNone wl_bar # The bar a node with no scroll bar reads
+---@field records ffi.ptr<wl_record> # Per node: what each was built from
 ---@field count number # Nodes in use
 ---@field childCount number # Child indices in use
 ---@field capacity number
 ---@field runs wonderland.font.Run[] # And the measured line each text node draws
 ---@field changed boolean # Whether this frame is different from the one the gpu has
----@field lastRecords ffi.cdata* # What the frame the gpu was last given was built from
+---@field lastRecords ffi.ptr<wl_record> # What the frame the gpu was last given was built from
 ---@field lastCount number
 ---@field lastChildren number
 ---@field lastWidth number # And the window it was solved in, which every box follows
 ---@field lastHeight number
 ---@field refs wonderland.Node[] # The nodes as references, by the same index: see `fillRefs`
----@field recordRefs ffi.cdata* # And the records, the same way
----@field solveIndex ffi.cdata* # The stack a solve is worked on: one slot a level of the tree
----@field solvePhase ffi.cdata*
----@field solveCursor ffi.cdata*
----@field solveParentWidth ffi.cdata*
----@field solveParentHeight ffi.cdata*
----@field solveMain ffi.cdata*
----@field solveMainSet ffi.cdata*
----@field solveMainRow ffi.cdata*
----@field solveRow ffi.cdata*
----@field solveWidth ffi.cdata*
----@field solveHeight ffi.cdata*
----@field solveContentWidth ffi.cdata*
----@field solveContentHeight ffi.cdata*
----@field solveContainerMain ffi.cdata*
----@field solveContainerCross ffi.cdata*
----@field solveAuto ffi.cdata*
----@field solveTotalMain ffi.cdata*
----@field solveVisible ffi.cdata*
----@field solveAutoCount ffi.cdata*
----@field solveOffset ffi.cdata*
----@field solveSpacing ffi.cdata*
----@field solvePlaced ffi.cdata*
----@field solveAux ffi.cdata*
----@field markIndex ffi.cdata* # And the stack the pointer is marked down: a node and its place
----@field markX ffi.cdata*
----@field markY ffi.cdata*
----@field markZ ffi.cdata* # And the z its boxes are painted in, as the pointer walk goes down
----@field markHitElement ffi.cdata* # The boxes the pointer is inside, held until the whole walk says
----@field markHitZ ffi.cdata* # which of them a box that takes the pointer does not cover
----@field markHitOrder ffi.cdata*
----@field markHitStyles ffi.cdata*
----@field pointerHovered ffi.cdata* # The elements the pointer walk marked, in paint order
+---@field recordRefs wl_record[] # And the records, the same way
+---@field solveIndex ffi.ptr<ffi.uint32_t> # The stack a solve is worked on: one slot a level of the tree
+---@field solvePhase ffi.ptr<ffi.uint8_t>
+---@field solveCursor ffi.ptr<ffi.int32_t>
+---@field solveParentWidth ffi.ptr<ffi.double>
+---@field solveParentHeight ffi.ptr<ffi.double>
+---@field solveMain ffi.ptr<ffi.double>
+---@field solveMainSet ffi.ptr<ffi.uint8_t>
+---@field solveMainRow ffi.ptr<ffi.uint8_t>
+---@field solveRow ffi.ptr<ffi.uint8_t>
+---@field solveWidth ffi.ptr<ffi.double>
+---@field solveHeight ffi.ptr<ffi.double>
+---@field solveContentWidth ffi.ptr<ffi.double>
+---@field solveContentHeight ffi.ptr<ffi.double>
+---@field solveContainerMain ffi.ptr<ffi.double>
+---@field solveContainerCross ffi.ptr<ffi.double>
+---@field solveAuto ffi.ptr<ffi.double>
+---@field solveTotalMain ffi.ptr<ffi.double>
+---@field solveVisible ffi.ptr<ffi.int32_t>
+---@field solveAutoCount ffi.ptr<ffi.int32_t>
+---@field solveOffset ffi.ptr<ffi.double>
+---@field solveSpacing ffi.ptr<ffi.double>
+---@field solvePlaced ffi.ptr<ffi.int32_t>
+---@field solveAux ffi.ptr<ffi.double>
+---@field markIndex ffi.ptr<ffi.uint32_t> # And the stack the pointer is marked down: a node and its place
+---@field markX ffi.ptr<ffi.double>
+---@field markY ffi.ptr<ffi.double>
+---@field markZ ffi.ptr<ffi.int32_t> # And the z its boxes are painted in, as the pointer walk goes down
+---@field markHitElement ffi.ptr<ffi.uint32_t> # The boxes the pointer is inside, held until the whole walk says
+---@field markHitZ ffi.ptr<ffi.int32_t> # which of them a box that takes the pointer does not cover
+---@field markHitOrder ffi.ptr<ffi.uint32_t>
+---@field markHitStyles ffi.ptr<ffi.uint8_t>
+---@field pointerHovered ffi.ptr<ffi.uint32_t> # The elements the pointer walk marked, in paint order
 ---@field hoverCount number # How many of them the last walk marked
----@field buildElement ffi.cdata* # And the stack a screen is built on: an element, its parent, its child slot
----@field buildParent ffi.cdata*
----@field buildSlot ffi.cdata*
+---@field buildElement ffi.ptr<ffi.uint32_t> # And the stack a screen is built on: an element, its parent, its child slot
+---@field buildParent ffi.ptr<ffi.uint32_t>
+---@field buildSlot ffi.ptr<ffi.uint32_t>
 ---@field root number # 1 based index of the root
 local Screen = {}
 Screen.__index = Screen
@@ -618,6 +631,7 @@ function Screen:add(element, bright, blur)
 	-- For the frame, not for the node: the arena is only replaced while a tree is being
 	-- built, and this runs after that.
 	local node = self.refs[self.count]
+	if node == nil then error("the first node was not kept by the screen") end
 
 	-- What it is drawn and laid out with. A style is a slot in the arena, so "which style
 	-- does the pointer make this" is two numbers the element holds, and what that style
@@ -633,6 +647,7 @@ function Screen:add(element, bright, blur)
 	end
 
 	local given = styleRefs[element.baseStyle]
+	if given == nil then error("the element's style is not in the arena") end
 
 	-- The arrays are reused, so nothing is zero because it is new: every field is written
 	-- from the style whether the style named it or not, which is also why a style that
@@ -661,6 +676,7 @@ function Screen:add(element, bright, blur)
 	-- every record and on the window they were solved in are the same frame, and the array is one
 	-- memcmp rather than one per node.
 	local record = self.recordRefs[self.count]
+	if record == nil then error("the first record was not kept by the screen") end
 
 	record.style = element.baseStyle
 	record.over = over
@@ -756,7 +772,9 @@ local function sizeToRun(screen, node, index, run)
 	-- What the frame was built from remembers the line by what the font measured, not by where this
 	-- frame put it: a run is cached by the text and the font, so the same text measured again is the
 	-- same run, and a line that changed is a different one.
-	screen.recordRefs[index].runId = run.id
+	local record = screen.recordRefs[index]
+	if record == nil then error("the record of the measured line is missing") end
+	record.runId = run.id
 
 	if bit.band(node.styleFlags, WIDTH) == 0 then
 		node.widthUnit, node.wantWidth = assert(ABS), assert(run.width)
@@ -839,9 +857,11 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 		top = top - 1
 
 		local entry = pointers[elementIndex]
+		if entry == nil then error("an element on the build stack is gone") end
 
 		if parentNode ~= 0 then
 			local parent = refs[parentNode]
+			if parent == nil then error("the parent node is missing") end
 			fgR, fgG, fgB, fgA = parent.fgR, parent.fgG, parent.fgB, parent.fgA
 			font, bright, blur = parent.font, parent.bright, parent.blur
 		else
@@ -858,6 +878,7 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 		end
 
 		local made = refs[node]
+		if made == nil then error("the node just built is missing") end
 
 		-- Text properties are inherited; everything else is not, because a background belongs
 		-- to the box that has it rather than to everything inside it.
@@ -870,6 +891,7 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 		-- was measured with: a style that changes it would be drawing glyphs baked for
 		-- another one.
 		local base = styleRefs[entry.baseStyle]
+		if base == nil then error("the element's base style is not in the arena") end
 		local named = base.font ~= 0 and base.font or entry.fontId
 		made.font = (named ~= 0 and named or font or 0) + 1
 
@@ -888,7 +910,9 @@ function Screen:build(element, fgR, fgG, fgB, fgA, font, bright, blur)
 		local valueRun = runs[entry.valueRun]
 
 		if valueRun ~= nil then
-			self.recordRefs[node].valueRunId = valueRun.id
+			local record = self.recordRefs[node]
+			if record == nil then error("the node's record is missing") end
+			record.valueRunId = valueRun.id
 		end
 
 		if valueRun ~= nil and bit.band(entry.flags, GROWS) ~= 0 then
@@ -943,6 +967,10 @@ local ENTER, ASK, SOLVE, SIZE, PLACE, NUB, NUDGE, SCROLL, SHIFT, DONE = 0, 1, 2,
 ---   6  clamp the scroll, and work out how far the content moves
 ---   7  move each child of a scrolling box by that much
 ---   8  write the node's own box, and pop it
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param width number
+---@param height number
 local function solveTree(screen, root, width, height)
 	local refs = screen.refs
 	local childIndices = screen.childIndices
@@ -974,6 +1002,7 @@ local function solveTree(screen, root, width, height)
 		local phase = sPhase[top]
 		local index = sIndex[top]
 		local node = refs[index]
+		if node == nil then error("a node on the solve stack is missing") end
 
 		if phase == ENTER then
 			if node.visible == 0 then
@@ -1030,6 +1059,7 @@ local function solveTree(screen, root, width, height)
 
 			if cursor < count then
 				local child = refs[childIndices[node.firstChild + cursor - 1]]
+				if child == nil then error("a child node is missing") end
 
 				if child.position ~= 1 then
 					local childUnit = isRow and child.widthUnit or child.heightUnit
@@ -1068,6 +1098,7 @@ local function solveTree(screen, root, width, height)
 			if cursor < count then
 				local childIndex = childIndices[node.firstChild + cursor - 1]
 				local child = refs[childIndex]
+				if child == nil then error("a child node is missing") end
 				local childUnit = isRow and child.widthUnit or child.heightUnit
 				local next = top + 1
 
@@ -1099,6 +1130,7 @@ local function solveTree(screen, root, width, height)
 
 			if cursor < count then
 				local child = refs[childIndices[node.firstChild + cursor - 1]]
+				if child == nil then error("a child node is missing") end
 
 				if (child.width > 0 or child.height > 0) and child.position ~= 1 then
 					local childMainMargin = isRow and (child.marginLeft + child.marginRight)
@@ -1141,6 +1173,7 @@ local function solveTree(screen, root, width, height)
 
 			if cursor < count then
 				local child = refs[childIndices[node.firstChild + cursor - 1]]
+				if child == nil then error("a child node is missing") end
 				local shown = child.width > 0 or child.height > 0
 
 				if shown and child.position == 1 then
@@ -1223,6 +1256,7 @@ local function solveTree(screen, root, width, height)
 
 			if cursor < count then
 				local child = refs[childIndices[node.firstChild + cursor - 1]]
+				if child == nil then error("a child node is missing") end
 
 				if child.thumb ~= 0 then
 					local size = isRow and child.width or child.height
@@ -1281,6 +1315,7 @@ local function solveTree(screen, root, width, height)
 
 			if cursor < count then
 				local child = refs[childIndices[node.firstChild + cursor - 1]]
+				if child == nil then error("a child node is missing") end
 
 				if isRow then
 					child.x = child.x - sAux[top]
@@ -1366,6 +1401,7 @@ local function markNode(screen, index, x, y, parentX, parentY, pressed)
 		top = top - 1
 
 		local node = refs[nodeIndex]
+		if node == nil then error("a node in the pointer walk is missing") end
 		local absX, absY = givenX + node.x, givenY + node.y
 		local z = node.zIndex > givenZ and node.zIndex or givenZ
 		order = order + 1
@@ -1390,6 +1426,7 @@ local function markNode(screen, index, x, y, parentX, parentY, pressed)
 
 			if node.visible ~= 0 and inside then
 				local element = pointers[node.element]
+				if element == nil then error("the element of a node is missing") end
 
 				if bit.band(element.flags, BLOCKS) ~= 0
 				and (blockOrder == 0 or z > blockZ or (z == blockZ and order > blockOrder)) then
@@ -1421,6 +1458,7 @@ local function markNode(screen, index, x, y, parentX, parentY, pressed)
 		if blockOrder == 0 or not (z < blockZ or (z == blockZ and atOrder < blockOrder)) then
 			local handle = hitElements[at]
 			local element = pointers[handle]
+			if element == nil then error("a hit element is missing") end
 
 			-- The styles an element keeps for the pointer are its own, and whether one of them is
 			-- used for the state it is in is what a second build would change.
@@ -1550,6 +1588,7 @@ local function countElements(element, limit)
 		end
 
 		local held = pointers[handle]
+		if held == nil then error("an element in the count walk is missing") end
 		local sibling = held.nextSibling
 
 		if sibling ~= 0 then
@@ -1612,7 +1651,9 @@ end
 ---@param index number
 ---@return wonderland.Node
 function Screen:node(index)
-	return self.refs[index]
+	local node = self.refs[index]
+	if node == nil then error("no node was built at that index") end
+	return node
 end
 
 ---@param index number
@@ -1620,8 +1661,11 @@ end
 ---@return wonderland.Node
 function Screen:child(index, child)
 	local node = self.refs[index]
+	if node == nil then error("no node was built at that index") end
 
-	return self.refs[self.childIndices[node.firstChild + child - 2]]
+	local found = self.refs[self.childIndices[node.firstChild + child - 2]]
+	if found == nil then error("no child node was built at that index") end
+	return found
 end
 
 --- Lays a screen of elements out at a size, without a window or a gpu. Handy for

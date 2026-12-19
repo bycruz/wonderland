@@ -4,6 +4,9 @@
 local test = require("lde-test")
 local wonderland = require("wonderland")
 
+---@type winit.KeyModifiers
+local NO_MODIFIERS = { shift = false, lock = false, ctrl = false, alt = false, super = false }
+
 local div, sty = wonderland.div, wonderland.sty
 
 -- A font is what any screen needs; the test skips where the machine has none.
@@ -130,11 +133,13 @@ test.skipIf(not canRender)("shows the style of the box the pointer is over", fun
 
 	-- The pointer is moved onto the second row, below the line of text in it: what is shown is the
 	-- innermost box the pointer is inside, and inside a button with a label on it that is the label.
-	screen:event({ name = "mouseMove", window = screen.window, x = 30, y = 43 })
+	screen:event({ name = "mouseMove", window = screen.window, x = 30, y = 43, dx = 0, dy = 0 })
 	screen:draw()
 
 	local picked = assert(tool.picked)
-	local node = assert(screen.plugins.layout.contexts[screen.window].screen):node(picked)
+	local ctx = screen.plugins.layout.contexts[screen.window]
+	if ctx == nil then error("no layout context") end
+	local node = assert(ctx.screen):node(picked)
 
 	test.equal(node.width, 60, "the box under the pointer is the one shown")
 	test.equal(node.height, 20)
@@ -149,7 +154,7 @@ end)
 test.skipIf(not canRender)("shows and hides on its key", function()
 	local screen, tool = withPanel({ key = "f12" })
 
-	screen:event({ name = "keyPress", window = screen.window, key = "f12", modifiers = {} })
+	screen:event({ name = "keyPress", window = screen.window, key = "f12", modifiers = NO_MODIFIERS })
 	screen:draw()
 
 	test.falsy(tool.on, "the key hides it")
@@ -157,7 +162,7 @@ test.skipIf(not canRender)("shows and hides on its key", function()
 	local hidden = assert(screen:getPixels())
 	local hr, hg, hb = pixelAt(hidden, 400, 12, 12)
 
-	screen:event({ name = "keyPress", window = screen.window, key = "f12", modifiers = {} })
+	screen:event({ name = "keyPress", window = screen.window, key = "f12", modifiers = NO_MODIFIERS })
 	screen:draw()
 
 	test.truthy(tool.on, "and the key shows it again")
@@ -242,7 +247,7 @@ test.skipIf(not canRender)("asks for no frame of its own as the pointer moves", 
 	ui.present = presents
 
 	for at = 0, 20 do
-		screen:event({ name = "mouseMove", window = screen.window, x = 10 + at * 4, y = 34 })
+		screen:event({ name = "mouseMove", window = screen.window, x = 10 + at * 4, y = 34, dx = 0, dy = 0 })
 	end
 
 	test.equal(asked, 0, "the panel asked for no frame of its own")

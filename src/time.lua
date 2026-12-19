@@ -36,16 +36,6 @@ ffi.cdef [[
 	int QueryPerformanceFrequency(long long *frequency);
 ]]
 
---- A time as the C library writes it, which the language server cannot see: spelled out so the
---- fields can be read.
----@class wonderland.time.Timespec: ffi.cdata*
----@field tv_sec number
----@field tv_nsec number
-
----@class wonderland.time.Timeval: ffi.cdata*
----@field tv_sec number
----@field tv_usec number
-
 -- Which clock is the monotonic one is the platform's answer, not a name every unix agrees on:
 -- Linux numbers it one and Darwin numbers it six, and a call to the wrong one is a number that
 -- means something else rather than an error.
@@ -64,7 +54,6 @@ local time = {}
 ---@param id number
 local function clockGettime(id)
 	local stamp = ffi.new("struct wl_timespec")
-	---@cast stamp wonderland.time.Timespec
 
 	-- Asked once, because a C library without the symbol raises on the first call rather than
 	-- answering nothing, and the answer is the same every time after it.
@@ -109,7 +98,6 @@ local function wallClock()
 	end
 
 	local stamp = ffi.new("struct wl_timeval")
-	---@cast stamp wonderland.time.Timeval
 
 	return function()
 		ffi.C.gettimeofday(stamp, nil)
@@ -119,7 +107,8 @@ local function wallClock()
 end
 
 local primary = ffi.os == "Windows" and performanceCounter() or clockGettime(CLOCK_IDS[ffi.os] or 0)
-local fallback = wallClock()
+local fallbackClock = wallClock()
+local fallback = assert(fallbackClock)
 
 --- Seconds on a clock that only goes forwards, for telling one moment from another.
 ---@return number

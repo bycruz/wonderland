@@ -3,7 +3,7 @@
 --   local wonderland = require("wonderland")
 --   local div, sty = wonderland.div, wonderland.sty
 --
---   ---@class MyApp: wonderland.App
+--   ---@class ExampleApp: wonderland.App
 --   local App = wonderland.app("Wonderland")
 --
 --   function App:view() return div():style(sty():fill()) end
@@ -44,7 +44,7 @@ local embedded = require("wonderland.font.embedded")
 ---@field headless wonderland.headless
 ---@field devtools wonderland.Devtools # A panel of what a screen is doing, for an app being written
 ---@field time wonderland.time.Time # Seconds on a clock that only goes forwards
----@field app fun(title: string?): wonderland.App
+---@field app fun<Message>(title: string?): wonderland.App<Message>
 ---@field run fun(app: wonderland.App)
 ---@field embedFont fun(name: string, content: string): string # Names a face by its bytes, for `sty():font`
 local wonderland = {

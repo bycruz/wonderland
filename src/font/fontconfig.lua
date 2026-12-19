@@ -33,13 +33,14 @@ ffi.cdef [[
 -- one: the first is a symlink that only a machine which builds against the library has.
 local FONTCONFIG = { "fontconfig", "libfontconfig.so.1", "libfontconfig.1.dylib", "libfontconfig-1.dll" }
 
+---@type ffi.namespace*?
 local library = nil
 
 for _, name in ipairs(FONTCONFIG) do
 	local ok, loaded = pcall(ffi.load, name)
 
 	if ok then
-		library = loaded
+		library = loaded --[[@as ffi.namespace*]]
 		break
 	end
 end

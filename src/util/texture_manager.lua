@@ -26,7 +26,12 @@ local backend = require("wonderland.backend")
 
 --- What a texture is uploaded from: a plain RGBA buffer and its shape. What the `image` package
 --- decodes is this shape as well, which is what makes a picture a file came in uploadable as it is.
----@alias Image { width: number, height: number, channels: number, pixels: ffi.cdata*, buffer: string? }
+---@class wonderland.Image
+---@field width number
+---@field height number
+---@field channels number
+---@field pixels ffi.ptr<ffi.uint8_t>
+---@field buffer string?
 
 ---@alias Texture number # Which picture a quad samples: a slot of this manager's
 
@@ -107,7 +112,7 @@ local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
 ---@field slot Texture # Which picture it is, as a quad names one
 ---@field texture hood.Texture # The texture itself, which is what a pass draws into
 ---@field view hood.TextureView # And the view of it a pass is given
----@field format string? # What its format is called, where this library made it: a texture of somebody else's is whatever they made it
+---@field format hood.TextureFormat? # What its format is called, where this library made it: a texture of somebody else's is whatever they made it
 ---@field width number
 ---@field height number
 
@@ -122,8 +127,9 @@ local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
 ---@field textures table<number, TextureManager.Texture> # By the id a quad holds, nought based, with a hole where a picture was given back
 ---@field textureCount number # How many ids there have been, which is one past the last
 ---@field uploadPixels number # Pixels one upload may hold: the bands a picture is split into
----@field pending (Texture | Image)[] # Pictures written since the last frame was drawn, a slot then its picture
----@field stage ffi.cdata*? # The buffer a band is staged in, kept: a gif has one per frame
+---@field pendingSlots number[] # Slots written since the last frame was drawn, parallel to pendingImages
+---@field pendingImages wonderland.Image[] # And the pictures written into them
+---@field stage ffi.ptr<ffi.uint8_t>? # The buffer a band is staged in, kept: a gif has one per frame
 ---@field stagePixels number # How much of a band it holds
 ---@field whiteTexture Texture # The picture a box with no picture of its own is drawn with
 ---@field errorTexture Texture # And the one that says a texture id was not one
@@ -156,7 +162,8 @@ function TextureManager.new(device, opts)
 		sampler = sampler,
 		layout = layout,
 		uploadPixels = (opts and opts.uploadPixels) or DEFAULT_UPLOAD_PIXELS,
-		pending = {},
+		pendingSlots = {},
+		pendingImages = {},
 		stagePixels = 0,
 		slots = {},
 		slotCount = 0,
@@ -216,7 +223,8 @@ function TextureManager:destroy()
 	self.textureCount = 0
 	self.slots = {}
 	self.slotCount = 0
-	self.pending = {}
+	self.pendingSlots = {}
+	self.pendingImages = {}
 	self.stage, self.stagePixels = nil, 0
 
 	self.slotBuffer:destroy()
@@ -244,7 +252,7 @@ end
 ---@param width number # The width of a layer, which is the width of the pictures
 ---@param height number # And its height, which is the rows of one band
 ---@param layers number
----@param format string? # The format of a pixel: rgba8unorm, or r8unorm for coverage
+---@param format hood.TextureFormat? # The format of a pixel: rgba8unorm, or r8unorm for coverage
 ---@param channels number? # One where the format holds coverage, four where it holds colours
 ---@return number # Its place in `textures`
 function TextureManager:createTexture(width, height, layers, format, channels)
@@ -304,7 +312,7 @@ end
 --- an upload the size of the photograph.
 ---@param texture number
 ---@param first number # The layer its first band goes in
----@param image Image
+---@param image wonderland.Image
 ---@param layerHeight number
 ---@param bands number
 function TextureManager:writeBands(texture, first, image, layerHeight, bands)
@@ -476,7 +484,7 @@ end
 --- picture that is one layer: a quad samples it at the layer its slot names and at the row its
 --- texture coordinates say, so a texture of one layer and one band draws as it is.
 ---@param texture hood.Texture
----@param opts { owned: boolean?, format: string? }? # Whether giving it back frees it, which a texture of somebody else's is not, and what its format is called where that is known
+---@param opts { owned: boolean?, format: hood.TextureFormat? }? # Whether giving it back frees it, which a texture of somebody else's is not, and what its format is called where that is known
 ---@return wonderland.Surface
 function TextureManager:wrap(texture, opts)
 	local measured = texture --[[@as { width: number?, height: number? }]]
@@ -484,9 +492,7 @@ function TextureManager:wrap(texture, opts)
 
 	assert(width ~= nil and height ~= nil, "A texture of somebody else's says how big it is")
 
-	-- The array view the shader samples through, named the way `hood` reads it rather than the way
-	-- its types spell it: a dimension it does not know is left at nought, and what is sampled
-	-- through a view of the wrong kind is nothing at all.
+	-- The array view the shader samples through.
 	local view = texture:createView({ dimension = "2d_array" })
 	local id = self.textureCount
 
@@ -519,7 +525,7 @@ end
 --- light wants a wider one, and a texture of floats is sampled as the numbers in it are.
 ---@param width number
 ---@param height number
----@param opts { format: string? }?
+---@param opts { format: hood.TextureFormat? }?
 ---@return wonderland.Surface
 function TextureManager:renderTarget(width, height, opts)
 	assert(width > 0 and height > 0 and width <= MAX_SIZE and height <= MAX_SIZE, string.format(
@@ -542,11 +548,12 @@ end
 --- it was is gone, and a quad that names it draws the one that says there is nothing there. What
 --- a surface wrapped from somebody else's texture frees is the view it was shown through, and not
 --- the texture: that one is the caller's.
----@param surface wonderland.Surface
+---@param surface { slot: Texture }
 function TextureManager:release(surface)
 	local slot = surface.slot
 	local metadata = self.slots[slot]
-	local at = metadata ~= nil and metadata.texture or nil
+	if metadata == nil then return end
+	local at = metadata.texture
 
 	if at == nil or self.textures[at] == nil or metadata.missing then
 		return
@@ -597,8 +604,8 @@ end
 --- through the queue is a submit and a wait for the queue to go idle, and a frame of an animation
 --- every tenth of a second waiting for the frame the gpu is drawing is a window that stutters.
 --- See `flush`, which is where it becomes the gpu's.
----@param slot Texture
----@param image Image
+---@param slot number
+---@param image wonderland.Image
 function TextureManager:writeLayer(slot, image)
 	local metadata = assert(self.slots[slot])
 
@@ -609,13 +616,13 @@ function TextureManager:writeLayer(slot, image)
 
 	assert(assert(image.channels) == metadata.channels, "A picture of another channel count does not fit this layer")
 
-	-- The slot and the picture, side by side in one array: a table a written layer is a table the
-	-- collector has to take back, and a frame of a streamed animation writes one several times a
-	-- second while the atlas writes its sheets.
-	local pending = self.pending
+	-- The slot and the picture, in two arrays that are the same length: a table a written layer
+	-- is a table the collector has to take back, and a frame of a streamed animation writes one
+	-- several times a second while the atlas writes its sheets.
+	local slots, images = self.pendingSlots, self.pendingImages
 
-	pending[#pending + 1] = slot
-	pending[#pending + 1] = image
+	slots[#slots + 1] = slot
+	images[#images + 1] = image
 end
 
 --- Records the pictures written since the last frame into the frame about to be drawn: the copy is
@@ -627,14 +634,16 @@ end
 --- not being read at all.
 ---@param encoder hood.CommandEncoder
 function TextureManager:flush(encoder)
-	local pending = self.pending
+	local slots, images = self.pendingSlots, self.pendingImages
 
-	for index = 1, #pending, 2 do
-		local slot, image = pending[index], pending[index + 1]
+	for index = 1, #slots do
+		local slot, image = slots[index], images[index]
+		if slot == nil or image == nil then error("a pending texture upload is missing") end
+
 		local metadata = assert(self.slots[slot])
 		local layer = assert(self.textures[metadata.texture])
-		local width = image.width
-		local channels = layer.channels
+		local width = assert(image.width)
+		local channels = assert(layer.channels)
 
 		-- A row is named in bytes, and a copy into an image names it in whole words: a picture of
 		-- coverage has one byte a pixel, so its rows are read at their own stride rather than at
@@ -650,15 +659,15 @@ function TextureManager:flush(encoder)
 		layerWrite.height, layerWrite.bytesPerRow = image.height, bytesPerRow
 		layerWrite.rowLength = width
 
-		encoder:writeTexture(layer.texture, layerWrite, image.pixels)
+		encoder:writeTexture(layer.texture, layerWrite, assert(image.pixels))
 
-		pending[index], pending[index + 1] = nil, nil
+		slots[index], images[index] = nil, nil
 	end
 end
 
 --- A picture, uploaded into a texture of its own and known by the id it comes back as. There is
 --- nothing to allocate ahead of a picture: the picture is what is allocated.
----@param image Image
+---@param image wonderland.Image
 ---@return Texture
 function TextureManager:upload(image)
 	local width, height = image.width, image.height

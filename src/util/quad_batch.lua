@@ -112,8 +112,8 @@ local CORNER_ATTRIBUTES = {
 	{ type = "f32", size = 2, offset = 0, name = "scaleX" },  -- and how many pixels a coordinate of it is worth
 }
 
----@class wonderland.QuadBatch.Attribute
----@field type string
+---@interface wonderland.QuadBatch.Attribute
+---@field type hood.VertexLayout.AttributeType
 ---@field size number
 ---@field name string?
 ---@field normalized boolean?
@@ -155,42 +155,12 @@ batch.QUAD_INDICES = QUAD_INDICES
 
 --- One instance, as the language server sees it: it cannot see an ffi.cdef, so the fields are
 --- spelled out here, which is the only way to get them checked.
----@class wonderland.ffi.wl_instance: ffi.cdata*
----@field c0x number
----@field c0y number
----@field c1x number
----@field c1y number
----@field c2x number
----@field c2y number
----@field c3x number
----@field c3y number
----@field centreX number
----@field centreY number
----@field innerX number
----@field innerY number
----@field u0 number
----@field v0 number
----@field u1 number
----@field v1 number
----@field radius number
----@field band number
----@field blur number
----@field rgba number # The colour, a byte a channel, which is what the gpu reads as four
----@field texture number
----@field z number
----@field own number
----@field border number
 
 --- One corner of the unit square every quad is drawn as, as the language server sees it.
----@class wonderland.ffi.wl_corner: ffi.cdata*
----@field x number
----@field y number
----@field scaleX number
----@field scaleY number
 
 --- The same four bytes read as a float and as the number they are: how a value is narrowed to the
 --- bits of a half, which is what the cut and the blur of a quad are kept as.
----@class wonderland.ffi.sameBits: ffi.cdata*
+---@class wonderland.ffi.sameBits
 ---@field f number
 ---@field u number
 
@@ -198,9 +168,9 @@ batch.QUAD_INDICES = QUAD_INDICES
 local DEFAULT_CAPACITY = 1024
 
 ---@class wonderland.QuadBatch
----@field instances ffi.cdata* # `wl_instance*`, one a quad
----@field corners ffi.cdata* # `wl_corner*`, the four the gpu draws every quad as
----@field runs ffi.cdata* # uint32_t*, the texture and first quad of each run
+---@field instances ffi.ptr<wl_instance> # One a quad
+---@field corners ffi.ptr<wl_corner> # The four the gpu draws every quad as
+---@field runs ffi.ptr<ffi.uint32_t> # The texture and first quad of each run
 ---@field runCount number # How many runs this frame has
 ---@field quads number # How many are in it
 ---@field capacity number # How many fit before it grows
@@ -422,7 +392,7 @@ end
 --- `hasBand` says whether a band was named (a band of nought is a hard edge, and no band at all is
 --- the one pixel either side a round corner has by default) and `hasBox` says whether the box the
 --- corners belong to is the quad itself or a box a clip cut it down from.
----@class wonderland.QuadBatch.Request: ffi.cdata*
+---@class wonderland.QuadBatch.Request
 ---@field left number
 ---@field top number
 ---@field right number
@@ -444,6 +414,7 @@ end
 ---@field own number
 ---@field hasBox number
 ---@field hasBand number
+---@type wonderland.QuadBatch.Request
 local request = ffi.new([[
 	struct {
 		double left, top, right, bottom;
@@ -464,7 +435,7 @@ QuadBatch.request = request
 --- reads is dead before the cut is worked out -- a side trace that starts at the cut inherits what
 --- is still live there, and enough of them is more than the register allocator can coalesce. See
 --- `QuadBatch:roundQuadFrom`.
----@param instance wonderland.ffi.wl_instance
+---@param instance wl_instance
 ---@param r wonderland.QuadBatch.Request
 local function putCorners(instance, r)
 	local left, top, right, bottom = r.left, r.top, r.right, r.bottom
@@ -503,7 +474,7 @@ end
 -- branch that opens one carried with every value of the box is more than the register allocator can
 -- coalesce -- see `openRun`. A glyph does not go through it, because a line of text is the hot
 -- path and `glyphFrom` writes the box itself rather than a call per glyph.
----@param instance wonderland.ffi.wl_instance
+---@param instance wl_instance
 ---@param r wonderland.QuadBatch.Request
 ---@param scaleX number
 ---@param scaleY number
@@ -548,7 +519,7 @@ end
 --- them and this path was never compiled: it ran interpreted, every frame. The band is the same
 --- story: the one pixel a cut with no band of its own is is the half 0x3c00, and a band of a half
 --- is narrowed as rarely as a radius is.
----@param instance wonderland.ffi.wl_instance
+---@param instance wl_instance
 ---@param r wonderland.QuadBatch.Request
 ---@param scaleX number
 ---@param scaleY number

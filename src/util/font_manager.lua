@@ -48,12 +48,13 @@ local UNUSED_FRAMES = 600
 ---@type Registry?
 local shared = nil
 
+---@return FontManager.Registry
 local function registryOf()
 	if shared == nil then
 		shared = Registry.new()
 	end
 
-	return shared
+	return assert(shared)
 end
 
 -- What a name has to look like to be a file rather than a family: a font file's own extension, or
@@ -77,14 +78,22 @@ local function isFilePath(name)
 	return false
 end
 
+--- What a font manager asks a machine's fonts: the registry it was made with, where it is not
+--- the one this process shares.
+---@class FontManager.Registry
+---@field path fun(self: FontManager.Registry, family: string, opts: { weight: number?, italic: boolean? }): string?, number?
+---@field fallbacks fun(self: FontManager.Registry, family: string): string[]?
+---@field default fun(self: FontManager.Registry): string?, number?
+
 ---@class FontManager
----@field textureManager TextureManager
----@field registry Registry
+---@field textureManager TextureManager?
+---@field registry FontManager.Registry
 ---@field fonts wonderland.font.Font[] # By the number an element holds, from one
 ---@field defaultFont wonderland.font.Font?
 ---@field defaultSpec wonderland.FontSpec? # What it was resolved from, for a style to change one part of
 ---@field byKey table<string, wonderland.font.Font> # A spec, resolved once
----@field faces table<string, wonderland.font.Face | false> # Files read, by where they are
+---@field faces table<string, wonderland.font.Face> # Files read, by where they are
+---@field missing table<string, boolean> # Files that could not be read, by the same keys
 ---@field frame number? # How many frames have been flushed, which is how long a font has been idle
 ---@field loaders table<number, fun(path: string, index: number?): wonderland.font.Face?>? # One per weight: see `makeLoader`
 local FontManager = {}
@@ -103,13 +112,13 @@ function FontManager.setProvider(replacement)
 end
 
 --- What reads font files now, which is what a test puts back the way it found it.
----@return wonderland.font.Provider
+---@return wonderland.font.Provider?
 function FontManager.getProvider()
 	return reader.get()
 end
 
----@param textureManager TextureManager
----@param registry Registry?
+---@param textureManager TextureManager?
+---@param registry FontManager.Registry?
 ---@return FontManager
 function FontManager.new(textureManager, registry)
 	return setmetatable({
@@ -118,6 +127,7 @@ function FontManager.new(textureManager, registry)
 		fonts = {},
 		byKey = {},
 		faces = {},
+		missing = {},
 	}, FontManager)
 end
 
@@ -129,9 +139,13 @@ end
 ---@param manager FontManager
 ---@param weight number
 local function makeLoader(manager, weight)
-	return function(path, index)
+	---@param path string
+	---@param index number?
+	local function load(path, index)
 		return manager:face(assert(path), index, weight)
 	end
+
+	return load
 end
 
 ---@param spec wonderland.FontSpec
@@ -154,12 +168,19 @@ function FontManager:face(path, index, weight)
 	local known = self.faces[key]
 
 	if known ~= nil then
-		return known or nil
+		return known
+	end
+	if self.missing[key] then
+		return nil
 	end
 
-	local face = reader.open(path, index, { weight = weight })
+	local face = reader.open(path, index)
 
-	self.faces[key] = face or false
+	if face == nil then
+		self.missing[key] = true
+	else
+		self.faces[key] = face
+	end
 
 	return face
 end
@@ -195,21 +216,20 @@ function FontManager:embeddedFace(name, content)
 	local known = self.faces[key]
 
 	if known ~= nil then
-		if known == false then
-			return nil, "the embedded font " .. name .. " could not be read"
-		end
-
 		return known
+	end
+	if self.missing[key] then
+		return nil, "the embedded font " .. name .. " could not be read"
 	end
 
 	local face, err = reader.openBytes(content, 0)
 
-	self.faces[key] = face or false
-
 	if face == nil then
+		self.missing[key] = true
 		return nil, err or ("the embedded font " .. name .. " could not be read")
 	end
 
+	self.faces[key] = face
 	return face
 end
 
@@ -262,7 +282,7 @@ function FontManager:resolve(spec)
 	local seen = { [assert(path)] = true }
 
 	---@type string[]
-	local fallbackPaths = self.registry:fallbacks(data ~= nil and "sans-serif" or spec.family or "sans-serif")
+	local fallbackPaths = self.registry:fallbacks(data ~= nil and "sans-serif" or spec.family or "sans-serif") or {}
 
 	for _, fallback in ipairs(fallbackPaths) do
 		if not seen[fallback] then
@@ -293,7 +313,7 @@ function FontManager:resolve(spec)
 		loaders[weight] = load
 	end
 
-	---@type { spec: wonderland.FontSpec?, load: fun(path: string, index: number?): wonderland.font.Face?, fallbacks: (string|number)[][]? }
+	---@type { spec: wonderland.FontSpec, load: fun(path: string, index: number?): wonderland.font.Face?, fallbacks: (string|number)[][]? }
 	local fontOpts = {
 		spec = spec,
 		fallbacks = fallbacks,

@@ -66,7 +66,7 @@ end
 
 --- One glyph of a run, placed from the run's top left corner. The language server cannot see an
 --- ffi.cdef, so the fields are spelled out here.
----@class wonderland.font.PlacedGlyph: ffi.cdata*
+---@class wonderland.font.PlacedGlyph: wl_glyph
 ---@field x number
 ---@field y number
 ---@field width number
@@ -80,7 +80,7 @@ end
 ---@field own number # How it is drawn: 0 as a shape through the colour, 1 as its own picture, 2 as coverage
 
 --- One line of a run.
----@class wonderland.font.Line: ffi.cdata*
+---@class wonderland.font.Line: wl_line
 ---@field first number
 ---@field count number
 ---@field rtl number # Whether the line reads right to left, which is what a caret counts by
@@ -114,7 +114,7 @@ end
 --- One face at one pixel height, with whatever follows it for the characters it does not draw.
 ---@class wonderland.font.Font
 ---@field id number? # What an app and an element hold it by, given when a manager resolves it
----@field spec wonderland.FontSpec # What it was resolved from, for a style to change one part of
+---@field const spec wonderland.FontSpec # What it was resolved from, for a style to change one part of
 ---@field atlases wonderland.font.Atlas[] # The faces that have been read, the named one first
 ---@field pixelHeight number # What every face of the chain is read at, which is what a piece is shaped at
 ---@field glyphs table<number, { atlas: wonderland.font.Atlas, glyph: wonderland.font.Glyph }>
@@ -126,8 +126,8 @@ end
 ---@field load fun(path: string, index: number?): wonderland.font.Face?
 ---@field pending { string, number? }[] # The fallbacks not read yet, in order
 ---@field pendingSources { string, number? }[] # And what the chain was made with, to put it back to
----@field recent table<number, string> # The last lines measured, oldest first
----@field recentAt number
+---@field recent table<number, string>? # The last lines measured, oldest first
+---@field recentAt number?
 ---@field pieces wonderland.font.Piece[] # Where a line is cut into what one face draws of it
 ---@field piecesAt number # How many of them the line being measured came to
 ---@field pictures TextureManager? # Where a sheet is put, kept to make one again after a release
@@ -151,7 +151,7 @@ Font.__index = Font
 ---@field shaped wonderland.font.Shaped?
 
 ---@param primary wonderland.font.Atlas
----@param opts { spec: wonderland.FontSpec?, load: fun(path: string, index: number?): wonderland.font.Face?, fallbacks: (string|number)[][]? }
+---@param opts { spec: wonderland.FontSpec, load: fun(path: string, index: number?): wonderland.font.Face?, fallbacks: (string|number)[][]? }
 ---@return wonderland.font.Font
 function Font.new(primary, opts)
 	---@type wonderland.font.Font
@@ -174,7 +174,6 @@ function Font.new(primary, opts)
 	pictures = primary.pictures,
 	baseSize = primary.baseSize,
 	characters = opts.spec and opts.spec.characters or nil,
-	fallbacks = {},
 	pendingSources = {},
 	lastUsed = 0,
 	}, Font)
@@ -201,6 +200,7 @@ end
 ---@return wonderland.font.Atlas
 function Font:atlasFor(codepoint)
 	local first = self.atlases[1]
+	if first == nil then error("a font has no primary atlas") end
 
 	if first:hasGlyph(codepoint) then
 		return first
@@ -214,6 +214,8 @@ end
 ---@return wonderland.font.Atlas
 function Font:atlasAfter(codepoint)
 	local atlases = self.atlases
+	local first = atlases[1]
+	if first == nil then error("a font has no primary atlas") end
 
 	for index = 2, #atlases do
 		local atlas = atlases[index]
@@ -225,11 +227,12 @@ function Font:atlasAfter(codepoint)
 
 	while #self.pending > 0 do
 		local fallback = table.remove(self.pending, 1)
+		if fallback == nil then break end
 		local face = self.load(fallback[1], fallback[2])
 
 		if face ~= nil then
-			local atlas = Atlas.new(face, atlases[1].pixelHeight, {
-				pictures = atlases[1].pictures,
+			local atlas = Atlas.new(face, first.pixelHeight, {
+				pictures = first.pictures,
 			})
 
 			atlases[#atlases + 1] = atlas
@@ -240,7 +243,7 @@ function Font:atlasAfter(codepoint)
 		end
 	end
 
-	return atlases[1]
+	return first
 end
 
 --- Where a character is drawn from and where it was packed. Kept: one lookup a character the first
@@ -271,8 +274,9 @@ end
 --
 -- They are kept between measurements and grown for a string longer than the last one: a
 -- measurement allocates neither tables nor buffers of its own.
+---@type number
 local decodeRoom = 0
----@type ffi.cdata*
+---@type ffi.ptr<ffi.uint32_t>
 local decodeCodepoints, decodeStarts
 
 --- Grows the decoded-character buffers to hold a string this many bytes long.
@@ -370,6 +374,7 @@ local function shapeAll(self, text, count)
 
 	for index = 1, pieceCount do
 		local piece = pieces[index]
+		if piece == nil then error("a shaped piece is missing") end
 		local shaped = piece.shaped
 
 		if shaped == nil and reader.shapes(piece.atlas.face) then
@@ -418,6 +423,7 @@ function Font:getRun(text, maxWidth)
 	if self.runCount >= RUN_CACHE_LIMIT then
 		-- The oldest lines are dropped rather than all of them: see `RUN_CACHE_LIMIT`.
 		local recent, at = self.recent, self.recentAt
+		if recent == nil or at == nil then error("the run cache has no eviction cursor") end
 
 		for _ = 1, RUN_EVICT do
 				local oldest = recent[at]
@@ -443,7 +449,7 @@ function Font:getRun(text, maxWidth)
 	local characters = decode(text)
 	local glyphCount, lineCount = shapeAll(self, text, characters)
 
-	---@type ffi.cdata*?
+	---@type ffi.ptr<wl_glyph>?
 	local array = glyphCount > 0 and ffi.new("wl_glyph[?]", glyphCount) or nil
 	local lines = ffi.new("wl_line[?]", lineCount)
 	local lineStep = math.floor(self.lineHeight + 0.5)
@@ -461,8 +467,9 @@ function Font:getRun(text, maxWidth)
 			-- The pieces of this line, in the order they are read: where a glyph goes and how far it
 			-- moves the pen are the shaper's answers rather than a sum of advances, so what is kerned
 			-- together lands where the font put it.
-			while pieceAt <= piecesAt and pieces[pieceAt].line == line do
+			while pieceAt <= piecesAt do
 				local piece = pieces[pieceAt]
+				if piece == nil or piece.line ~= line then break end
 				local atlas, shaped = piece.atlas, piece.shaped
 				-- Bytes are counted from the start of the line, not of the string: that is how a caret is
 				-- counted -- a line and a byte of it, and nothing about the lines around it.
@@ -660,7 +667,9 @@ end
 --- is drawn from.
 ---@return number
 function Font:picture()
-	local sheet = self.atlases[1].sheets[1]
+	local first = self.atlases[1]
+	if first == nil then error("a font has no primary atlas") end
+	local sheet = first.sheets[1]
 
 	return sheet ~= nil and sheet.texture or 0
 end
@@ -672,6 +681,7 @@ end
 function Font:releaseAtlases()
 	local atlases = self.atlases
 	local primary = atlases[1]
+	if primary == nil then error("a font has no primary atlas") end
 
 	for index = 1, #atlases do
 		atlases[index]:release()
@@ -728,7 +738,9 @@ function Font:flush(frame, unusedFor)
 		elseif frame - self.lastUsed > assert(unusedFor) then
 			-- A font that has nothing packed is already as small as a release would make it: what
 			-- it is asked for is the frame it is given back, not one every time it is idle.
-			if #self.atlases > 1 or #self.atlases[1].sheets > 0 or self.runCount > 0 then
+			local firstAtlas = self.atlases[1]
+			if firstAtlas == nil then error("a font has no primary atlas") end
+			if #self.atlases > 1 or #firstAtlas.sheets > 0 or self.runCount > 0 then
 				self:releaseAtlases()
 			end
 

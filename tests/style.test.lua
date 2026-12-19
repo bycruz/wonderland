@@ -7,6 +7,16 @@ local sty = style.new
 
 local div, text = element.div, element.text
 
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
+end
+
 --- The children of an element, in the order they were added: they are one chain of
 --- indices, so reading them back is a walk.
 ---@param el wonderland.Element
@@ -118,10 +128,16 @@ end)
 
 test.it("sizes are pixels, shares of the space, or automatic", function()
 	test.equal(sty():w(8).values.width, 8)
-	test.match(assert(sty():wrel(0.25).values.width) --[[@as table]], { rel = 0.25 })
+	local rel = assert(sty():wrel(0.25).values.width)
+	---@cast rel wonderland.ScaleUnit.Rel
+	test.match(rel, { rel = 0.25 })
 	test.equal(sty():h("auto").values.height, "auto")
-	test.match(assert(sty():fill().values.width) --[[@as table]], { rel = 1.0 })
-	test.match(assert(sty():fill().values.height) --[[@as table]], { rel = 1.0 })
+	local relWidth = assert(sty():fill().values.width)
+	---@cast relWidth wonderland.ScaleUnit.Rel
+	test.match(relWidth, { rel = 1.0 })
+	local relHeight = assert(sty():fill().values.height)
+	---@cast relHeight wonderland.ScaleUnit.Rel
+	test.match(relHeight, { rel = 1.0 })
 	test.equal(sty():size(4, 6).values.height, 6)
 end)
 
@@ -155,10 +171,10 @@ test.it("elements are built by calling, and children take elements or strings", 
 
 	test.equal(#nodes, 4, "two from the first call, two from the second")
 	test.equal(el.childCount, 4, "and the count says so without a walk")
-	test.equal(element.textOf(nodes[1]), "one")
-	test.equal(element.textOf(nodes[2]), "two", "a string becomes an element that draws it")
-	test.equal(element.textOf(nodes[3]), nil, "and an element with children draws nothing itself")
-	test.equal(element.textOf(nodes[4]), "three")
+	test.equal(element.textOf(itemAt(nodes, 1)), "one")
+	test.equal(element.textOf(itemAt(nodes, 2)), "two", "a string becomes an element that draws it")
+	test.equal(element.textOf(itemAt(nodes, 3)), nil, "and an element with children draws nothing itself")
+	test.equal(element.textOf(itemAt(nodes, 4)), "three")
 end)
 
 -- A string is a child like any other, and there is no separate kind of element for it:
@@ -166,7 +182,7 @@ end)
 -- above it say text looks like.
 test.it("a string child is an element that draws a line", function()
 	local el = div():children("hello")
-	local only = children(el)[1]
+	local only = itemAt(children(el), 1)
 
 	test.equal(#children(el), 1)
 	test.equal(element.textOf(only), "hello")

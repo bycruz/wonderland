@@ -8,6 +8,7 @@ local test = require("lde-test")
 ---@field value string
 ---@field size number
 ---@field by number
+---@field row number
 
 local image = require("image")
 local wonderland = require("wonderland")
@@ -16,11 +17,56 @@ local elements = require("wonderland.element")
 
 local div, text, sty = wonderland.div, wonderland.text, wonderland.sty
 
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
+end
+
+---@generic K, V
+---@param map table<K, V>
+---@param key K
+---@return V
+local function itemIn(map, key)
+	local value = map[key]
+	if value == nil then error("missing map entry") end
+	return value
+end
+
+--- Hand a typed event to the screen, the way the window loop would.
+---@param screen wonderland.Headless<unknown>
+---@param event wonderland.Event
+local function sendEvent(screen, event)
+	return screen:event(event)
+end
+
 -- The fixtures are found beside this file rather than by the working directory a test is run from.
 local HERE = (debug.getinfo(1, "S").source:sub(2):match("^(.*)[/\\]") or ".")
 local SPINNER = HERE .. "/fixtures/spinner.gif"
 
 local CHARACTERS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+---@type winit.KeyModifiers
+local NO_MODIFIERS = { shift = false, lock = false, ctrl = false, alt = false, super = false }
+
+---@param overrides table<string, boolean>?
+---@return winit.KeyModifiers
+local function modifiersOf(overrides)
+	if overrides == nil then return NO_MODIFIERS end
+
+	return {
+		shift = overrides.shift == true,
+		lock = overrides.lock == true,
+		ctrl = overrides.ctrl == true,
+		alt = overrides.alt == true,
+		super = overrides.super == true,
+	}
+end
+
 
 -- Any font will do; the test skips where the machine has none.
 local FONT_PATHS = {
@@ -75,6 +121,7 @@ if canRender then
 
 	local ok, found = pcall(function()
 		for _, path in ipairs(Registry.new():fallbacks("sans-serif")) do
+			---@type wonderland.font.Face?
 			local face = reader.open(path, 0)
 
 			if face ~= nil and face:hasGlyph(0x645) then
@@ -185,6 +232,9 @@ test.skipIf(not canRender)("draws the background it was asked for", function()
 
 	-- The colour is written as a float and read back as a byte, so allow the one the
 	-- conversion can differ by.
+	---@param value number?
+	---@param expected number
+	---@return boolean
 	local function near(value, expected)
 		return value ~= nil and math.abs(value - expected) <= 1
 	end
@@ -203,7 +253,7 @@ test.skipIf(not canRender)("draws text where the layout put it", function()
 	-- the next one's starts is the rasteriser's business -- letters set at the spacing the font asks
 	-- for can meet at a pixel -- so what is counted here is the line, not its gaps.
 	local inked = inkRuns(pixels, width, 30)
-	local first, last = inked[1], inked[#inked]
+	local first, last = itemAt(inked, 1), itemAt(inked, #inked)
 
 	test.truthy(first ~= nil, "the line is drawn")
 	test.truthy(first.first <= 2, "the first starts at the left edge")
@@ -224,8 +274,9 @@ test.skipIf(not canRender)("draws a glyph the same width wherever it lands", fun
 	test.equal(#leftRuns, 1, "one letter, one run of ink")
 	test.equal(#centredRuns, 1)
 
-	local drawnWidth = leftRuns[1].last - leftRuns[1].first + 1
-	local centredDrawn = centredRuns[1].last - centredRuns[1].first + 1
+	local leftFirst, centredFirst = itemAt(leftRuns, 1), itemAt(centredRuns, 1)
+	local drawnWidth = leftFirst.last - leftFirst.first + 1
+	local centredDrawn = centredFirst.last - centredFirst.first + 1
 	test.equal(centredDrawn, drawnWidth, "a centred glyph keeps every column")
 
 	local atlas = assert(Atlas.fromPath({ characters = CHARACTERS, pixelHeight = 18 }, assert(fontPath)))
@@ -438,6 +489,7 @@ local function centrePixel(screen)
 end
 
 --- A screen with one button in it, which is what the pointer tests point at.
+---@return wonderland.Headless
 local function withButton()
 	return wonderland.headless.new(function()
 		return div():style({ width = { rel = 1.0 }, height = { rel = 1.0 } }):children(
@@ -460,7 +512,7 @@ test.skipIf(not canRender)("a hover style is used while the pointer is over the 
 	test.equal(b, 0)
 
 	-- Nothing is hovered until the pointer moves: a window does not know where it is.
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 
 	-- A window asks for the frame itself once the pointer has changed something; a screen with
 	-- no window is drawn by hand, which is what a redraw would come to.
@@ -471,7 +523,7 @@ test.skipIf(not canRender)("a hover style is used while the pointer is over the 
 	test.equal(overG, 0)
 	test.equal(overB, 0)
 
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 190 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 190 })
 	screen:draw()
 
 	local offR = centrePixel(screen)
@@ -487,13 +539,13 @@ test.skipIf(not canRender)("a mouseLeave leaves nothing hovered where the pointe
 	local screen = withButton()
 
 	screen:draw()
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 	screen:draw()
 
 	local overR = centrePixel(screen)
 	test.equal(overR, 255, "the button is hovered while the pointer is over it")
 
-	screen:event({ name = "mouseLeave", window = screen.window })
+	sendEvent(screen, { name = "mouseLeave", window = screen.window })
 	screen:draw()
 
 	local r, g, b = centrePixel(screen)
@@ -508,7 +560,7 @@ end)
 
 -- A popup over a page: a layer that takes the pointer, holding three rows, over a button that
 -- sends `under`. The boxes are kept so a test can ask which of them the frame draws hovered.
----@param messages table
+---@param messages HeadlessMessage[]
 ---@return wonderland.Headless screen
 ---@return fun(): wonderland.Element?, wonderland.Element[]
 local function withPopup(messages)
@@ -551,11 +603,15 @@ test.skipIf(not canRender)("a popup row follows the pointer and the page under i
 	screen.plugins.ui.frameInterval = 0
 
 	local function frame()
-		screen:event({ name = "redraw", window = screen.window })
+		sendEvent(screen, { name = "redraw", window = screen.window })
 	end
+	---@param x number
+	---@param y number
 	local function moveTo(x, y)
-		screen:event({ name = "mouseMove", window = screen.window, x = x, y = y })
+		sendEvent(screen, { name = "mouseMove", window = screen.window, x = x, y = y })
 	end
+	---@param element wonderland.Element?
+	---@return boolean
 	local function hovered(element)
 		return element ~= nil and element.flags & elements.HOVERED ~= 0
 	end
@@ -638,8 +694,10 @@ test.skipIf(not canRender)("a hover style that changes a box's size is solved fo
 		return div():style(sty():fill():column()):children(rows)
 	end, { width = 200, height = 200, fontPath = assert(fontPath) })
 
+	---@param element wonderland.Element
 	local function nodeOf(element)
-		local scr = assert(screen.plugins.layout.contexts[screen.window].screen)
+		local context = itemIn(screen.plugins.layout.contexts, screen.window)
+		local scr = assert(context.screen)
 
 		for at = 1, scr.count do
 			if scr:node(at).element == element.index then
@@ -651,7 +709,7 @@ test.skipIf(not canRender)("a hover style that changes a box's size is solved fo
 	screen:draw()
 	test.equal(assert(nodeOf(rows[1])).height, 20, "the row is as tall as its own style says")
 
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 10 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 10 })
 	screen:draw()
 
 	test.equal(assert(nodeOf(rows[1])).height, 60, "and as tall as the style the pointer gives it")
@@ -661,7 +719,7 @@ test.skipIf(not canRender)("a hover style that changes a box's size is solved fo
 	test.equal(assert(nodeOf(rows[1])).height, 60, "the frame after it keeps the size")
 	test.equal(assert(nodeOf(rows[2])).y, 60)
 
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 70 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 70 })
 	screen:draw()
 
 	test.equal(assert(nodeOf(rows[1])).height, 20, "a row the pointer left goes back to its own size")
@@ -678,11 +736,12 @@ test.skipIf(not canRender)("a frame the pointer has not moved in solves the tree
 	local screen = withButton()
 
 	screen:draw()
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 	screen:draw()
 
-	local scr = assert(screen.plugins.layout.contexts[screen.window].screen)
-	local Screen = getmetatable(scr).__index
+	local scr = assert(itemIn(screen.plugins.layout.contexts, screen.window).screen)
+	---@type { solve: fun(self: wonderland.Layout.Screen, width: number, height: number, provisional: boolean?): wonderland.Layout.Screen }
+	local Screen = assert(assert(getmetatable(scr)).__index)
 	local solves, realSolve = 0, Screen.solve
 
 	Screen.solve = function(self, w, h, provisional)
@@ -724,7 +783,7 @@ test.skipIf(not canRender)("the box painted over another is the one a move is to
 	})
 
 	screen:draw()
-	screen:event({ name = "mouseMove", window = screen.window, x = 10, y = 10 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 10, y = 10 })
 
 	test.equal(#messages, 1, "one box answered the move")
 	test.equal(messages[1] and messages[1].type, "over", "the one drawn over the other")
@@ -736,7 +795,7 @@ test.skipIf(not canRender)("an active style is used while the pointer is held do
 	local screen = withButton()
 
 	screen:draw()
-	screen:event({ name = "mousePress", window = screen.window, x = 100, y = 60, button = 1 })
+	sendEvent(screen, { name = "mousePress", window = screen.window, x = 100, y = 60, button = 1 })
 	screen:draw()
 
 	local r, g, b = centrePixel(screen)
@@ -744,14 +803,14 @@ test.skipIf(not canRender)("an active style is used while the pointer is held do
 	test.equal(g, 0)
 	test.equal(b, 255)
 
-	screen:event({ name = "mouseRelease", window = screen.window, x = 100, y = 60, button = 1 })
+	sendEvent(screen, { name = "mouseRelease", window = screen.window, x = 100, y = 60, button = 1 })
 	screen:draw()
 
 	local overR = centrePixel(screen)
 	test.equal(overR, 255, "and letting go leaves it hovered, not pressed")
 	test.equal(select(3, centrePixel(screen)), 0)
 
-	screen:event({ name = "focusOut", window = screen.window })
+	sendEvent(screen, { name = "focusOut", window = screen.window })
 	screen:draw()
 
 	local awayR, awayG, awayB = centrePixel(screen)
@@ -885,10 +944,10 @@ test.skipIf(not canRender)("a slider reports where it was pressed and dragged", 
 		end,
 	})
 
-	---@param name string
+	---@param name "mousePress" | "mouseMove" | "mouseRelease"
 	---@param x number
 	local function send(name, x)
-		screen:event({ name = name, window = screen.window, x = x, y = 20, button = 1 })
+		sendEvent(screen, { name = name, window = screen.window, x = x, y = 20, button = 1 })
 	end
 
 	---@return number
@@ -976,10 +1035,10 @@ test.skipIf(not canRender)("a box resized by an edge reports the size it is aske
 		end,
 	})
 
-	---@param name string
+	---@param name "mousePress" | "mouseMove" | "mouseRelease"
 	---@param x number
 	local function send(name, x)
-		screen:event({ name = name, window = screen.window, x = x, y = 50, button = 1 })
+		sendEvent(screen, { name = name, window = screen.window, x = x, y = 50, button = 1 })
 	end
 
 	---@return number
@@ -1032,10 +1091,10 @@ test.skipIf(not canRender)("a press away from the edge is a press on the box", f
 		end,
 	})
 
-	---@param name string
+	---@param name "mousePress" | "mouseMove" | "mouseRelease"
 	---@param x number
 	local function send(name, x)
-		screen:event({ name = name, window = screen.window, x = x, y = 50, button = 1 })
+		sendEvent(screen, { name = name, window = screen.window, x = x, y = 50, button = 1 })
 	end
 
 	screen:draw()
@@ -1079,10 +1138,10 @@ test.skipIf(not canRender)("an edge on the far side of a box grows it the other 
 		end,
 	})
 
-	---@param name string
+	---@param name "mousePress" | "mouseMove" | "mouseRelease"
 	---@param x number
 	local function send(name, x)
-		screen:event({ name = name, window = screen.window, x = x, y = 50, button = 1 })
+		sendEvent(screen, { name = name, window = screen.window, x = x, y = 50, button = 1 })
 	end
 
 	screen:draw()
@@ -1180,10 +1239,10 @@ test.skipIf(not canRender)("a slider is dragged by the middle of its nub", funct
 		end,
 	})
 
-	---@param name string
+	---@param name "mousePress" | "mouseMove" | "mouseRelease"
 	---@param x number
 	local function send(name, x)
-		screen:event({ name = name, window = screen.window, x = x, y = 20, button = 1 })
+		sendEvent(screen, { name = name, window = screen.window, x = x, y = 20, button = 1 })
 	end
 
 	---@return number
@@ -1275,13 +1334,13 @@ test.skipIf(not canRender)("draws a caret where the typing is", function()
 	test.equal(screen.plugins.layout:getFocusedId(screen.window), "field", "clicking it takes the keyboard")
 	test.equal(caretLeft(10), 0, "and the caret is at the start of what is typed")
 
-	screen:event({ name = "keyPress", window = screen.window, key = "a", modifiers = {} })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "a", modifiers = NO_MODIFIERS })
 	test.equal(value, "a", "what is typed is the app's")
 
 	local typed = caretLeft(10)
 	test.greater(typed, 0, "so the caret is drawn after it")
 
-	screen:event({ name = "keyPress", window = screen.window, key = "home", modifiers = {} })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "home", modifiers = NO_MODIFIERS })
 	test.equal(caretLeft(10), 0, "and home takes it back to the start of the line")
 
 	-- A field focused by the app rather than by a click -- a page that opens with one, or a dialog
@@ -1294,7 +1353,7 @@ test.skipIf(not canRender)("draws a caret where the typing is", function()
 		"a focus with no click puts the caret after the value")
 
 	-- The paragraph below starts from the start of the line, as a document does.
-	screen:event({ name = "keyPress", window = screen.window, key = "home", modifiers = {} })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "home", modifiers = NO_MODIFIERS })
 
 	-- A paragraph: the caret of the second line is a line's height down, which is the line it is on
 	-- rather than the box it is in.
@@ -1304,16 +1363,16 @@ test.skipIf(not canRender)("draws a caret where the typing is", function()
 	-- hands back is what is in the field from the frame after it. This is a screen drawn by hand
 	-- rather than a frame the state asked for, which is what an app changing its own state is.
 	screen:draw()
-	screen:event({ name = "keyPress", window = screen.window, key = "down", modifiers = {} })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "down", modifiers = NO_MODIFIERS })
 	test.equal(caretLeft(30), 0, "the caret of a paragraph is on the line the typing is on")
 	test.equal(caretLeft(10), -1, "and not on the line above it")
 
-	screen:event({ name = "keyPress", window = screen.window, key = "end", modifiers = {} })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "end", modifiers = NO_MODIFIERS })
 	test.greater(caretLeft(30), 0, "which is a line of its own, placed in that line")
 
 	-- A selection hides the caret: what the highlight says is where the typing would go, and a bar
 	-- drawn over one end of it says it twice.
-	screen:event({ name = "keyPress", window = screen.window, key = "a", modifiers = { ctrl = true } })
+	sendEvent(screen, { name = "keyPress", window = screen.window, key = "a", modifiers = modifiersOf({ ctrl = true }) })
 	screen:draw()
 
 	local ctx = assert(screen.plugins.layout.contexts[screen.window])
@@ -1334,7 +1393,7 @@ test.skipIf(not canRender)("draws a caret beside the text a field draws, whereve
 		return div():style({ direction = "row", width = { abs = 100 }, height = { abs = 40 } }):children(
 			div():style({ direction = "row", align = "center", width = { abs = 100 }, height = { abs = 40 },
 				bg = { r = 0, g = 0, b = 0, a = 1 }, fg = WHITE })
-				:input({ name = "field", value = "a" })
+				:input({ name = "field", value = "a", oninput = function(typed) return { type = "typed", value = typed } end })
 				:children(text("a"):style({ fg = { r = 0.5, g = 0.5, b = 0.5, a = 1 } }))
 		)
 	end, { width = 100, height = 40, fontPath = assert(fontPath) })
@@ -1389,7 +1448,7 @@ test.skipIf(not canRender)("asks the loop for the time a blinking caret is due",
 		return div():style({ direction = "row", width = { abs = 100 }, height = { abs = 30 } }):children(
 			div():style({ width = { abs = 100 }, height = { abs = 30 },
 				bg = { r = 0, g = 0, b = 0, a = 1 }, fg = WHITE })
-				:input({ name = "field", value = "typed" })
+				:input({ name = "field", value = "typed", oninput = function(typed) return { type = "typed", value = typed } end })
 		)
 	end, { width = 100, height = 30, fontPath = assert(fontPath) })
 
@@ -1409,7 +1468,7 @@ test.skipIf(not canRender)("asks the loop for the time a blinking caret is due",
 			asked, seconds = asked + 1, value
 		end,
 	}
-	---@cast handler winit.EventManager
+	---@cast handler wonderland.plugin.TickHost
 
 	ui.caretBlink = 0.5
 	screen:click(50, 15)
@@ -1457,8 +1516,8 @@ test.skipIf(not canRender)("applies every key before the next frame to what the 
 	---@param key string
 	---@return nil
 	local function tap(key)
-		screen:event({ name = "keyPress", window = screen.window, key = key, modifiers = {} })
-		screen:event({ name = "keyRelease", window = screen.window, key = key })
+		sendEvent(screen, { name = "keyPress", window = screen.window, key = key, modifiers = NO_MODIFIERS })
+		sendEvent(screen, { name = "keyRelease", window = screen.window, key = key, modifiers = NO_MODIFIERS })
 	end
 
 	-- Clicking takes the keyboard and puts the caret at the end of what is in the field.
@@ -1485,7 +1544,7 @@ test.skipIf(not canRender)("a blink is one quad and no screen is built for it", 
 		return div():style({ direction = "row", width = { abs = 100 }, height = { abs = 30 } }):children(
 			div():style({ width = { abs = 100 }, height = { abs = 30 },
 				bg = { r = 0, g = 0, b = 0, a = 1 }, fg = WHITE })
-				:input({ name = "field", value = "typed" })
+				:input({ name = "field", value = "typed", oninput = function(typed) return { type = "typed", value = typed } end })
 		)
 	end, { width = 100, height = 30, fontPath = assert(fontPath) })
 
@@ -1613,7 +1672,7 @@ test.skipIf(not canRender)("types into a field that takes more than one line", f
 	---@param key string
 	---@param ctrl boolean? # Whether the key was held with control
 	local function pressCtrl(key, ctrl)
-		screen:event({
+		sendEvent(screen, {
 			name = "keyPress",
 			window = screen.window,
 			key = key,
@@ -1837,20 +1896,20 @@ test.skipIf(not canRender)("a frame that comes out the same is not drawn", funct
 
 	--- What the loop does for a frame it was asked for.
 	local function frame()
-		screen:event({ name = "redraw", window = screen.window })
+		sendEvent(screen, { name = "redraw", window = screen.window })
 	end
 
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 	test.truthy(screen.window.shouldRedraw, "the pointer arriving on the button asks for one")
 	frame()
 	test.equal(drawn, 1, "and it is drawn, because the button under the pointer changed")
 
 	screen.window.shouldRedraw = false
-	screen:event({ name = "mouseMove", window = screen.window, x = 110, y = 62 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 110, y = 62 })
 	test.falsy(screen.window.shouldRedraw,
 		"moving about within the same element asks for no frame at all")
 
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 190 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 190 })
 	test.truthy(screen.window.shouldRedraw, "while leaving it asks for one")
 	frame()
 	test.equal(drawn, 2)
@@ -1864,23 +1923,23 @@ test.skipIf(not canRender)("a frame that comes out the same is not drawn", funct
 	screen.plugins.ui.frameInterval = 1 / 60
 	screen.window.shouldRedraw = false
 	-- As if no frame had gone out yet: the frames above were drawn as fast as they were asked for.
-	screen.plugins.layout.contexts[screen.window].framedAt = nil
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	itemIn(screen.plugins.layout.contexts, screen.window).framedAt = nil
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 	test.truthy(screen.window.shouldRedraw, "a frame asks for the one after it")
 
 	screen.window.shouldRedraw = false
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 190 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 190 })
 	test.falsy(screen.window.shouldRedraw, "while one that comes too soon waits for the display")
 
 	screen.window.frameAsked = true
-	screen:event({ name = "mouseMove", window = screen.window, x = 100, y = 60 })
+	sendEvent(screen, { name = "mouseMove", window = screen.window, x = 100, y = 60 })
 	test.truthy(screen.window.shouldRedraw, "and is drawn when the window manager asks for it")
 	screen.window.frameAsked = nil
 
 	-- A resize is the window's own, so it is not held back: a window left at the size before the
 	-- last one is a window that looks frozen.
 	screen.window.shouldRedraw = false
-	screen:event({ name = "resize", window = screen.window })
+	sendEvent(screen, { name = "resize", window = screen.window })
 	test.truthy(screen.window.shouldRedraw, "and a window that changed size is drawn at once")
 	screen.window.shouldRedraw = false
 	screen.plugins.ui.frameInterval = 0
@@ -1913,7 +1972,7 @@ test.skipIf(not canRender)("does not draw a window that is not on screen, and dr
 
 	--- What the loop does with the frame an event asked for.
 	local function frame()
-		screen:event({ name = "redraw", window = screen.window })
+		sendEvent(screen, { name = "redraw", window = screen.window })
 	end
 
 	local window = screen.window
@@ -1931,7 +1990,7 @@ test.skipIf(not canRender)("does not draw a window that is not on screen, and dr
 
 	-- Shown again: a frame of the screen as it is now, not the one it was left with.
 	window.visible = true
-	screen:event({ name = "map", window = window })
+	sendEvent(screen, { name = "map", window = window })
 	frame()
 
 	test.equal(drawn, 1, "and it is drawn as soon as it is on screen again")
@@ -1950,7 +2009,7 @@ test.skipIf(not canRender)("does not draw a window that is not on screen, and dr
 	test.equal(drawn, 1, "a minimized window is not drawn either")
 
 	window.visible = true
-	screen:event({ name = "restore", window = window })
+	sendEvent(screen, { name = "restore", window = window })
 	frame()
 
 	test.equal(drawn, 2, "and is drawn when it is restored")
@@ -1986,7 +2045,7 @@ test.skipIf(not canRender)("keeps ticking a window that is not on screen, and st
 			seconds = value
 		end,
 	}
-	---@cast handler winit.EventManager
+	---@cast handler wonderland.plugin.TickHost
 
 	screen.window.visible = false
 	ui:tick(screen.window, handler)
@@ -2071,7 +2130,7 @@ test.skipIf(not canRender)("holds a paragraph to the lines it was given", functi
 	--- A key, and the frame the app would draw to take the message it produced.
 	---@param key string
 	local function pressPlain(key)
-		screen:event({ name = "keyPress", window = screen.window, key = key, modifiers = {} })
+		sendEvent(screen, { name = "keyPress", window = screen.window, key = key, modifiers = NO_MODIFIERS })
 		screen:draw()
 	end
 	---@cast pressPlain fun(key: string)
@@ -2143,20 +2202,20 @@ test.skipIf(not canRender)("repeats a held key at a rate of its own", function()
 			asked, seconds = asked + 1, value2
 		end,
 	}
-	---@cast handler winit.EventManager
+	---@cast handler wonderland.plugin.TickHost
 
 	--- A key, as the keyboard sends one.
-	---@param name string
+	---@param name "keyPress" | "keyRelease"
 	---@param pressed string # The key itself
 	---@param repeated boolean? # Whether the keyboard said this press was one of its own repeats
-	---@param modifiers table? # And what was held with it
-	---@return any?
+	---@param modifiers table<string, boolean>? # And what was held with it, as much of it as the test cares about
+	---@return HeadlessMessage?
 	local function keyRepeat(name, pressed, repeated, modifiers)
-		local message = screen:event({
+		local message = sendEvent(screen, {
 			name = name,
 			window = screen.window,
 			key = pressed,
-			modifiers = modifiers or {},
+			modifiers = modifiersOf(modifiers),
 			repeated = repeated,
 		})
 
@@ -2166,7 +2225,6 @@ test.skipIf(not canRender)("repeats a held key at a rate of its own", function()
 
 		return message
 	end
-	---@cast keyRepeat fun(name: string, pressed: string, repeated: boolean?, modifiers: table?): HeadlessMessage?
 
 	--- A tick of the loop, with what is due made due: the clock is the loop's, and what the screen
 	--- does with it is what is being checked -- so the wait is forced rather than sat through.
@@ -2319,22 +2377,22 @@ test.skipIf(not canRender)("types what a key types, and repeats that while it is
 
 	---@diagnostic disable-next-line: missing-fields
 	local handler = { setTimeout = function() end }
-	---@cast handler winit.EventManager
+	---@cast handler wonderland.plugin.TickHost
 
 	--- A key, as the keyboard sends one: what it is, what it types, and what was held with it.
-	---@param name string
+	---@param name "keyPress" | "keyRelease"
 	---@param pressed string
 	---@param typed string?
-	---@param modifiers table?
+	---@param modifiers table<string, boolean>?
 	---@param repeated boolean?
-	---@return any?
+	---@return HeadlessMessage?
 	local function keyTyped(name, pressed, typed, modifiers, repeated)
-		local message = screen:event({
+		local message = sendEvent(screen, {
 			name = name,
 			window = screen.window,
 			key = pressed,
 			text = typed,
-			modifiers = modifiers or {},
+			modifiers = modifiersOf(modifiers),
 			repeated = repeated,
 		})
 
@@ -2344,7 +2402,6 @@ test.skipIf(not canRender)("types what a key types, and repeats that while it is
 
 		return message
 	end
-	---@cast keyTyped fun(name: string, pressed: string, typed: string?, modifiers: table?, repeated: boolean?): HeadlessMessage?
 
 	local function beat()
 		ctx.repeatAt = 0
@@ -2427,13 +2484,14 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	local run = assert(fontManager:getDefault()):getRun(value)
 
 	---@param line number
+	---@param column number
 	---@return number
 	local function pen(line, column)
-		local line_ = run.lines[line]
+		local line_ = itemAt(run.lines, line)
 		local total = 0
 
 		for at = 0, math.min(column, line_.count) - 1 do
-			total = total + run.glyphs[line_.first + at].advance
+			total = total + itemAt(run.glyphs, line_.first + at).advance
 		end
 
 		return total
@@ -2444,6 +2502,7 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 
 	--- A click, and the byte of the value the caret came to be at.
 	---@param x number
+	---@param y number
 	---@return number
 	local function clickAt(x, y)
 		screen:click(x, y)
@@ -2488,13 +2547,12 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 
 	--- A key, with what the keyboard made of it.
 	---@param key string
-	---@param modifiers table?
+	---@param modifiers table<string, boolean>?
 	---@param typed string?
 	local function pressModified(key, modifiers, typed)
-		screen:event({ name = "keyPress", window = screen.window, key = key, text = typed,
-			modifiers = modifiers or {} })
+		sendEvent(screen, { name = "keyPress", window = screen.window, key = key, text = typed,
+			modifiers = modifiersOf(modifiers) })
 	end
-	---@cast pressModified fun(key: string, modifiers: table?, typed: string?)
 
 	--- The bytes of the value the field has selected.
 	---@return number? from
@@ -2512,13 +2570,13 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	local function textOrigin()
 		local fontManager = assert(screen.plugins.render.sharedResources).fontManager
 		local measured = assert(fontManager:getDefault()):getRun(value)
-		local line = measured.lines[0]
+		local line = itemAt(measured.lines, 0)
 
 		return PAD, function(byte)
 			local total = 0
 
 			for at = 0, byte - 1 do
-				total = total + measured.glyphs[line.first + at].advance
+				total = total + itemAt(measured.glyphs, line.first + at).advance
 			end
 
 			return total
@@ -2704,10 +2762,10 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	---@return number
 	local function penOf(byte)
 		local measured = assert(fontManager:getDefault()):getRun(value)
-		local line = measured.lines[0]
+		local line = itemAt(measured.lines, 0)
 
 		for at = 0, line.count - 1 do
-			local glyph = assert(measured.glyphs)[line.first + at]
+			local glyph = itemAt(measured.glyphs, line.first + at)
 
 			if glyph.cluster >= byte then
 				return glyph.pen
@@ -2867,7 +2925,7 @@ test.skipIf(not canRender or not drawsArabic)("draws a line of arabic, and count
 	test.less(last - first, run.width + 2,
 		string.format("and drawn inside the room the layout measured for it: %d in %d",
 			last - first, math.floor(run.width)))
-	test.equal(run.lines[0].rtl, 1, "a line of arabic is measured as reading right to left")
+	test.equal(itemAt(run.lines, 0).rtl, 1, "a line of arabic is measured as reading right to left")
 
 	--- A click, and the byte of the value the caret came to be at.
 	---@param x number
@@ -2890,7 +2948,7 @@ test.skipIf(not canRender or not drawsArabic)("draws a line of arabic, and count
 	---@param key string
 	---@param typed string?
 	local function pressArabic(key, typed)
-		screen:event({ name = "keyPress", window = screen.window, key = key, text = typed, modifiers = {} })
+		sendEvent(screen, { name = "keyPress", window = screen.window, key = key, text = typed, modifiers = NO_MODIFIERS })
 	end
 	---@cast pressArabic fun(key: string, typed: string?)
 
@@ -3007,7 +3065,7 @@ test.skipIf(not canRender)("draws the shapes of a canvas, and a texture an app d
 	stage = render:target(64, 64, { draw = function(encoder)
 		passes = passes + 1
 
-		encoder:writeTexture(stage.texture, { width = 64, height = 64 }, green)
+		encoder:writeTexture(assert(stage).texture, { width = 64, height = 64 }, green)
 	end })
 
 	-- A texture the app made and filled itself, which is the other thing a surface is: what a
@@ -3041,6 +3099,7 @@ test.skipIf(not canRender)("draws the shapes of a canvas, and a texture an app d
 	pixels = assert((screen:getPixels()))
 
 	---@param x number
+	---@param y number
 	---@return number r
 	---@return number g
 	---@return number b
@@ -3126,7 +3185,7 @@ end)
 local function writeColor(path, width, height, color)
 	local picture = image.new(width, height, 4)
 
-	picture:fill(color[1], color[2], color[3], color[4])
+	picture:fill(itemAt(color, 1), itemAt(color, 2), itemAt(color, 3), itemAt(color, 4))
 	assert(picture:save(path))
 end
 
@@ -3285,18 +3344,23 @@ test.skipIf(not canRender)("draws a picture in the colour of the box it is on", 
 	end
 
 	---@param bright number?
-	---@param color table?
+	---@param color wonderland.Color?
 	---@param at number
 	---@return number r, number g, number b
 	local function drawn(bright, color, at)
-		local screen = wonderland.headless.new(function(_, assets)
+		---@param _ unknown
+		---@param assets wonderland.Assets
+		---@return wonderland.Element
+		local function view(_, assets)
 			local logo = assets:image(path)
 
 			return div():style({ width = { rel = 1.0 }, height = { rel = 1.0 } }):children({
 				div():style({ width = logo.width, height = logo.height, bgImage = logo.texture,
 					bgImageUV = logo.uv, bright = bright, bg = color }),
 			})
-		end, { width = 2, height = 2, fontPath = assert(fontPath) })
+		end
+
+		local screen = wonderland.headless.new(view, { width = 2, height = 2, fontPath = assert(fontPath) })
 
 		screen:draw()
 		local pixels = assert((screen:getPixels()))
@@ -3326,6 +3390,8 @@ end)
 -- drawn in the room that makes is what a blurred box is rather than a box with a soft line on it.
 test.skipIf(not canRender)("spreads a blurred box past its own edge", function()
 	-- Sixteen pixels of white in the middle of forty, which puts its left edge at twelve.
+	---@param blur number?
+	---@return string
 	local function drawn(blur)
 		local inside = { width = { abs = 16 }, height = { abs = 16 }, bg = WHITE }
 		inside.blur = blur
@@ -3379,7 +3445,10 @@ test.skipIf(not canRender)("spreads a blurred picture past its box", function()
 	---@param blur number?
 	---@return string pixels
 	local function drawn(blur)
-		local screen = wonderland.headless.new(function(_, assets)
+		---@param _ unknown
+		---@param assets wonderland.Assets
+		---@return wonderland.Element
+		local function view(_, assets)
 			local logo = assets:image(path)
 
 			return div():style({ width = { rel = 1.0 }, height = { rel = 1.0 }, direction = "row",
@@ -3387,7 +3456,9 @@ test.skipIf(not canRender)("spreads a blurred picture past its box", function()
 				div():style({ width = logo.width * 4, height = logo.height * 4, bgImage = logo.texture,
 					bgImageUV = logo.uv, blur = blur }),
 			})
-		end, { width = 40, height = 16, fontPath = assert(fontPath) })
+		end
+
+		local screen = wonderland.headless.new(view, { width = 40, height = 16, fontPath = assert(fontPath) })
 
 		screen:draw()
 		local pixels = assert((screen:getPixels()))
@@ -3469,24 +3540,35 @@ end)
 -- pen is nearest: the ink never grows a column, and none of it is diluted.
 test.skipIf(not canRender)("draws a letter between pixels without spreading it over them", function()
 	local reader = require("wonderland.font.reader")
-	local real = reader.get()
+	local real = assert(reader.get())
 
 	---@param shift number # How far every glyph of the line is placed past where the font put it
 	---@return string pixels
 	---@return number columns # How many columns have ink on them
 	---@return number peak # And the most ink any pixel of the line has
 	local function drawn(shift)
-		reader.set(setmetatable({
-			shape = function(face, value, pixelHeight, opts)
-				local line = real.shape(face, value, pixelHeight, opts)
+		---@param face texter.Face
+		---@param value string
+		---@param pixelHeight number
+		---@return texter.Line
+		local function shape(face, value, pixelHeight)
+			local line = real.shape(face, value, pixelHeight)
 
-				for _, glyph in ipairs(line.glyphs) do
-					glyph.x = glyph.x + shift
-				end
+			for _, glyph in ipairs(line.glyphs) do
+				glyph.x = glyph.x + shift
+			end
 
-				return line
-			end,
-		}, { __index = real }))
+			return line
+		end
+
+		reader.set({
+			open = real.open,
+			openBytes = real.openBytes,
+			shape = shape,
+			ink = real.ink,
+			metrics = real.metrics,
+			subpixel = real.subpixel,
+		})
 
 		local ok, pixels, columns, peak = pcall(function()
 			local screen = wonderland.headless.new(function()
@@ -3520,7 +3602,11 @@ test.skipIf(not canRender)("draws a letter between pixels without spreading it o
 		reader.set(real)
 		assert(ok, pixels)
 
-		return pixels, columns, peak
+		local knownPixels = assert(pixels)
+		local knownColumns = assert(tonumber(assert(columns)))
+		local knownPeak = assert(tonumber(assert(peak)))
+
+		return knownPixels, knownColumns, knownPeak
 	end
 
 	local whole, wholeColumns, wholePeak = drawn(0)
@@ -3536,17 +3622,23 @@ test.skipIf(not canRender)("draws a letter between pixels without spreading it o
 end)
 
 test.skipIf(not canRender)("draws the frame of a gif the clock is on", function()
+	---@type wonderland.Stream?
 	local dance = nil
 
-	local screen = wonderland.headless.new(function(_, assets)
+	---@param _ unknown
+	---@param assets wonderland.Assets
+	---@return wonderland.Element
+	local function view(_, assets)
 		dance = dance or assets:gif(SPINNER)
-		local frame = dance:current()
+		local frame = assert(assert(dance):current())
 
 		return div():style({ width = { rel = 1.0 }, height = { rel = 1.0 }, bg = BLACK }):children({
 			div():style({ width = frame.width, height = frame.height, bgImage = frame.texture,
 				bgImageUV = frame.uv }),
 		})
-	end, { width = 4, height = 4, fontPath = assert(fontPath) })
+	end
+
+	local screen = wonderland.headless.new(view, { width = 4, height = 4, fontPath = assert(fontPath) })
 
 	--- The colour of the pixel the first frame's picture covers.
 	local function drawn()
@@ -3585,17 +3677,23 @@ test.skipIf(not canRender)("draws the frame of a gif the clock is on", function(
 end)
 
 test.skipIf(not canRender)("asks the loop for the time the next frame of a gif is due", function()
+	---@type wonderland.Stream?
 	local dance = nil
 
-	local screen = wonderland.headless.new(function(_, assets)
+	---@param _ unknown
+	---@param assets wonderland.Assets
+	---@return wonderland.Element
+	local function view(_, assets)
 		dance = dance or assets:gif(SPINNER)
-		local frame = dance:current()
+		local frame = assert(assert(dance):current())
 
 		return div():style({ width = { rel = 1.0 }, height = { rel = 1.0 }, bg = BLACK }):children({
 			div():style({ width = frame.width, height = frame.height, bgImage = frame.texture,
 				bgImageUV = frame.uv }),
 		})
-	end, { width = 4, height = 4, fontPath = assert(fontPath) })
+	end
+
+	local screen = wonderland.headless.new(view, { width = 4, height = 4, fontPath = assert(fontPath) })
 
 	screen:draw()
 
@@ -3611,7 +3709,7 @@ test.skipIf(not canRender)("asks the loop for the time the next frame of a gif i
 		close = function() end,
 		exit = function() end,
 	}
-	---@cast handler winit.EventManager
+	---@cast handler wonderland.plugin.TickHost
 
 	-- What the ui reads is the wall clock, and a gif that started before the beginning of it is one
 	-- whose next frame is due now: the frame it is on was started a very long time ago.
@@ -3644,6 +3742,40 @@ test.skipIf(not canRender)("asks the loop for the time the next frame of a gif i
 	test.truthy(waited ~= nil, "so the loop is told when it is")
 	test.greater(waited or 0, 0.09, "which is most of the tenth of a second the frame is shown for")
 	test.lessEqual(waited or 0, 0.1)
+
+	screen:close()
+end)
+
+test.skipIf(not canRender)("routes map and windowClose to the window plugin", function()
+	local screen = wonderland.headless.new(function()
+		return div()
+	end, { width = 8, height = 8, fontPath = assert(fontPath) })
+
+	local seen = {}
+	local windowPlugin = screen.plugins.window
+	local original = windowPlugin.event
+
+	---@param self wonderland.plugin.Window<unknown>
+	---@param event wonderland.Event
+	---@param handler winit.EventManager
+	local function onEvent(self, event, handler)
+		seen[#seen + 1] = event.name
+		return original and original(self, event, handler)
+	end
+
+	windowPlugin.event = onEvent
+
+	local exits = 0
+	screen.handler.exit = function()
+		exits = exits + 1
+	end
+
+	screen:event({ name = "map", window = screen.window })
+	screen:event({ name = "windowClose", window = screen.window })
+
+	test.equal(seen[1], "map", "a map reaches the window plugin")
+	test.equal(seen[2], "windowClose", "and so does a close")
+	test.equal(exits, 1, "which asks the headless loop to end")
 
 	screen:close()
 end)

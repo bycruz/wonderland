@@ -14,6 +14,26 @@ local wonderland = require("wonderland")
 
 local div, text, sty = wonderland.div, wonderland.text, wonderland.sty
 
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
+end
+
+---@generic K, V
+---@param map table<K, V>
+---@param key K
+---@return V
+local function itemIn(map, key)
+	local value = map[key]
+	if value == nil then error("missing map entry") end
+	return value
+end
+
 local FONT_PATHS = {
 	"/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
 	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -85,12 +105,22 @@ local canRender = fontPath ~= nil and gpuErr == nil
 ---@field paths string[]
 ---@field value string
 ---@field shift boolean
+---@field windowX number
+---@field windowY number
 
 local WIDTH, HEIGHT = 200, 140
+
+---@type winit.KeyModifiers
+local NO_MODIFIERS = { shift = false, lock = false, ctrl = false, alt = false, super = false }
+---@type winit.KeyModifiers
+local SHIFT_MODIFIERS = { shift = true, lock = false, ctrl = false, alt = false, super = false }
+---@type winit.KeyModifiers
+local CTRL_MODIFIERS = { shift = false, lock = false, ctrl = true, alt = false, super = false }
 
 --- A screen of the view, drawn once so that a press has boxes to land on.
 ---@param view fun(): wonderland.Element
 ---@param onMessage fun(message: InteractionMessage)?
+---@return wonderland.Headless<InteractionMessage>
 local function aScreen(view, onMessage)
 	local screen = wonderland.headless.new(view, {
 		width = WIDTH,
@@ -104,13 +134,13 @@ local function aScreen(view, onMessage)
 	return screen
 end
 
---- An event into the screen, with the window it happened in filled in: what a loop hands over.
----@param screen wonderland.Headless
----@param event winit.Event
+--- An event into the screen: a typed event literal already names the window it happened in.
+---@generic Message
+---@param screen wonderland.Headless<Message>
+---@param event wonderland.Event
+---@return Message?
 local function send(screen, event)
-	event.window = screen.window
-
-	return screen:event(event) --[[@as InteractionMessage?]]
+	return screen:event(event)
 end
 
 --- The runs of columns with ink on them in a band of rows, which is one run per thing drawn a few
@@ -177,7 +207,12 @@ end
 
 -- A pane of twenty rows of twenty pixels in a box a hundred tall: three hundred pixels of content
 -- past what the box shows, which is what its bar is drawn from.
----@param onScroll fun(by: number?, to: number?): any
+---@class InteractionScrollMessage
+---@field type "scroll"
+---@field by number?
+---@field to number?
+
+---@param onScroll fun(by: number?, to: number?): InteractionScrollMessage
 local function aPane(onScroll)
 	local rows = {}
 
@@ -189,6 +224,18 @@ local function aPane(onScroll)
 		:children(rows)
 		:scroll(0)
 		:onScroll(onScroll)
+end
+
+---@param said InteractionScrollMessage[]
+---@return fun(by: number?, to: number?): InteractionScrollMessage
+local function scrollSaid(said)
+	return function(by, to)
+		local message = { type = "scroll", by = by, to = to }
+
+		said[#said + 1] = message
+
+		return message
+	end
 end
 
 test.skipIf(not canRender)("claims a touch that starts on a box that drags, and leaves the rest to the platform", function()
@@ -211,19 +258,19 @@ test.skipIf(not canRender)("claims a touch that starts on a box that drags, and 
 		return true
 	end
 
-	send(screen, { name = "touchStart", id = 7, x = 20, y = 20, pressure = 1 })
+	send(screen, { window = screen.window, name = "touchStart", id = 7, x = 20, y = 20, pressure = 1 })
 	test.equal(#claims, 1, "the box that drags took the touch")
 	test.equal(claims[1].hold, 0.35, "with the hold an app's own gesture times itself against")
 	test.equal(claims[1].id, 7, "for the finger that went down")
 
-	send(screen, { name = "touchStart", id = 2, x = 20, y = 60, pressure = 1 })
+	send(screen, { window = screen.window, name = "touchStart", id = 2, x = 20, y = 60, pressure = 1 })
 	test.equal(#claims, 1, "a box that is only clicked does not: a long press there is still its menu")
 
-	send(screen, { name = "touchStart", id = 3, x = 20, y = 100, pressure = 1 })
+	send(screen, { window = screen.window, name = "touchStart", id = 3, x = 20, y = 100, pressure = 1 })
 	test.equal(#claims, 1, "nor does one that takes a press and no drag")
 
 	screen.window.captureTouch = nil
-	send(screen, { name = "touchStart", id = 4, x = 20, y = 20, pressure = 1 })
+	send(screen, { window = screen.window, name = "touchStart", id = 4, x = 20, y = 20, pressure = 1 })
 	test.equal(#claims, 1, "and a backend that does not read touches is simply not told")
 
 	screen:close()
@@ -234,21 +281,15 @@ test.skipIf(not canRender)("sends a wheel to the box under the pointer that scro
 
 	local screen = aScreen(function()
 		return div():style(sty():fill():column()):children({
-			aPane(function(by, to)
-				local message = { type = "scroll", by = by, to = to }
-
-				said[#said + 1] = message
-
-				return message
-			end),
+			aPane(scrollSaid(said)),
 			div():style(sty():w(50):h(20)),
 		})
 	end)
 
 	-- Over the pane: the box under the pointer hears about it, and is told how far it turned.
-	send(screen, { name = "mouseMove", x = 20, y = 20 })
+	send(screen, { window = screen.window, name = "mouseMove", x = 20, y = 20 })
 
-	local message = send(screen, { name = "mouseScroll", dy = 1 })
+	local message = send(screen, { window = screen.window, name = "mouseScroll", dx = 0, dy = 1 })
 
 	test.truthy(message ~= nil, "the box under the pointer hears the wheel")
 	test.equal(assert(message).by, 1)
@@ -256,9 +297,9 @@ test.skipIf(not canRender)("sends a wheel to the box under the pointer that scro
 
 	-- Below it: nothing scrolls there, so the event is left for the app, which is what a screen
 	-- with no box for it wants.
-	send(screen, { name = "mouseMove", x = 20, y = 115 })
+	send(screen, { window = screen.window, name = "mouseMove", x = 20, y = 115 })
 
-	test.falsy(send(screen, { name = "mouseScroll", dy = 1 }), "and a wheel elsewhere is nobody's here")
+	test.falsy(send(screen, { window = screen.window, name = "mouseScroll", dx = 0, dy = 1 }), "and a wheel elsewhere is nobody's here")
 	test.equal(#said, 1)
 
 	screen:close()
@@ -271,20 +312,14 @@ test.skipIf(not canRender)("a wheel over a box that takes the pointer does not s
 
 	local screen = aScreen(function()
 		return div():style(sty():fill():column()):children({
-			aPane(function(by, to)
-				local message = { type = "scroll", by = by, to = to }
-
-				said[#said + 1] = message
-
-				return message
-			end),
+			aPane(scrollSaid(said)),
 			div():style(sty():fill():offset(0, 0):z(10)):blockPointer(),
 		})
 	end)
 
-	send(screen, { name = "mouseMove", x = 20, y = 20 })
+	send(screen, { window = screen.window, name = "mouseMove", x = 20, y = 20 })
 
-	test.falsy(send(screen, { name = "mouseScroll", dy = 1 }), "the layer swallows the wheel")
+	test.falsy(send(screen, { window = screen.window, name = "mouseScroll", dx = 0, dy = 1 }), "the layer swallows the wheel")
 	test.equal(#said, 0, "and the pane under it does not move")
 
 	screen:close()
@@ -294,33 +329,27 @@ test.skipIf(not canRender)("drags the bar of a box that scrolls, and only its ba
 	local said = {}
 
 	local screen = aScreen(function()
-		return div():style(sty():fill()):children(aPane(function(by, to)
-			local message = { type = "scroll", by = by, to = to }
-
-			said[#said + 1] = message
-
-			return message
-		end))
+		return div():style(sty():fill()):children(aPane(scrollSaid(said)))
 	end)
 
 	-- A press on a row of the pane is a press on the row, and not on the bar down the side of it.
-	send(screen, { name = "mousePress", x = 100, y = 50, button = 1 })
+	send(screen, { window = screen.window, name = "mousePress", x = 100, y = 50, button = 1 })
 
 	test.equal(#said, 0, "a press on the content is not a press on the bar")
 
 	-- The bar is the strip down the right hand side of the pane, eight pixels wide, and the thumb
 	-- is the share of the content the box shows: a press below it is a press on the track.
-	local pressed = assert(send(screen, { name = "mousePress", x = 196, y = 50, button = 1 }))
+	local pressed = assert(send(screen, { window = screen.window, name = "mousePress", x = 196, y = 50, button = 1 }))
 
 	test.equal(pressed.to, 152, "a press on the track says where in the content the thumb was put")
 
-	local dragged = assert(send(screen, { name = "mouseMove", x = 196, y = 100 }))
+	local dragged = assert(send(screen, { window = screen.window, name = "mouseMove", x = 196, y = 100 }))
 
 	test.greater(dragged.to, pressed.to, "and a drag goes on moving it")
 
-	send(screen, { name = "mouseRelease", x = 196, y = 100, button = 1 })
+	send(screen, { window = screen.window, name = "mouseRelease", x = 196, y = 100, button = 1 })
 
-	test.falsy(send(screen, { name = "mouseMove", x = 196, y = 60 }), "until it is let go of")
+	test.falsy(send(screen, { window = screen.window, name = "mouseMove", x = 196, y = 60 }), "until it is let go of")
 
 	screen:close()
 end)
@@ -328,6 +357,7 @@ end)
 test.skipIf(not canRender)("gives a press of the right button to the context menu alone", function()
 	---@type InteractionMessage[]
 	local seen = {}
+	---@type winit.KeyModifiers?
 	local held = nil
 
 	local screen = aScreen(function()
@@ -348,27 +378,27 @@ test.skipIf(not canRender)("gives a press of the right button to the context men
 		seen[#seen + 1] = message
 	end)
 
-	local message = send(screen, { name = "mousePress", x = 20, y = 20, button = 3 })
+	local message = send(screen, { window = screen.window, name = "mousePress", x = 20, y = 20, button = 3 })
 
 	test.equal(assert(message).type, "menu", "the right button opens a menu")
 	test.equal(assert(message).x, 20, "where in the box it was pressed")
 	test.equal(assert(message).windowX, 20, "and where in the window")
 	test.equal(assert(message).windowY, 20)
 
-	send(screen, { name = "mouseRelease", x = 20, y = 20, button = 3 })
+	send(screen, { window = screen.window, name = "mouseRelease", x = 20, y = 20, button = 3 })
 
 	test.equal(#seen, 1, "and neither the press nor the release is a click")
 
 	screen:click(20, 20)
 
 	test.equal(#seen, 2, "the left button is a click, and only a click")
-	test.equal(seen[2].type, "click")
+	test.equal(itemAt(seen, 2).type, "click")
 
 	-- A mouse event carries no modifiers, so what is held is what the keyboard last said: a person
 	-- holds shift down before pressing the pointer. What a press is told about is a box that is not
 	-- a click: a click answers first, and a press after it is never reached.
-	send(screen, { name = "keyPress", key = "left-shift", modifiers = { shift = true } })
-	send(screen, { name = "mousePress", x = 20, y = 100, button = 1 })
+	send(screen, { window = screen.window, name = "keyPress", key = "left-shift", modifiers = SHIFT_MODIFIERS })
+	send(screen, { window = screen.window, name = "mousePress", x = 20, y = 100, button = 1 })
 
 	test.truthy(held ~= nil, "and a press is told what was held")
 	test.equal(assert(held).shift, true)
@@ -426,40 +456,40 @@ test.skipIf(not canRender)("moves the keyboard with tab, and works what it lands
 
 	test.equal(focusedName(screen), "first", "a click puts the keyboard in the field it landed in")
 
-	send(screen, { name = "keyPress", key = "tab", modifiers = {} })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = NO_MODIFIERS })
 
 	test.equal(focusedName(screen), "second", "tab goes to the field after it")
 
-	send(screen, { name = "keyPress", key = "tab", modifiers = { shift = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = SHIFT_MODIFIERS })
 
 	test.equal(focusedName(screen), "first", "and shift with it goes back")
 
-	send(screen, { name = "keyPress", key = "tab", modifiers = { shift = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = SHIFT_MODIFIERS })
 	screen:draw()
 
 	test.equal(focusedName(screen), nil, "and back past the first is the last thing on the screen")
-	test.equal(screen.plugins.layout.contexts[screen.window].focusedName, "button",
+	test.equal(itemIn(screen.plugins.layout.contexts, screen.window).focusedName, "button",
 		"which is the thing that answers a click, and has no caret")
 
-	send(screen, { name = "keyPress", key = "tab", modifiers = {} })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = NO_MODIFIERS })
 
 	test.equal(focusedName(screen), "first", "tab carries on around the screen")
 
 	-- On to the second field and then to the thing that answers a click, which is what the work
 	-- below is about.
-	send(screen, { name = "keyPress", key = "tab", modifiers = {} })
-	send(screen, { name = "keyPress", key = "tab", modifiers = {} })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = NO_MODIFIERS })
+	send(screen, { window = screen.window, name = "keyPress", key = "tab", modifiers = NO_MODIFIERS })
 	screen:draw()
 
 	test.equal(focusedName(screen), nil, "the thing after the last field has no caret")
 	test.falsy(screen.plugins.ui:caretFor(screen.window),
 		"and nothing for a screen to blink every half second: a caret is what a field has")
 
-	send(screen, { name = "keyPress", key = "return", modifiers = {} })
+	send(screen, { window = screen.window, name = "keyPress", key = "return", modifiers = NO_MODIFIERS })
 
 	test.equal(presses(), 1, "and return works it")
 
-	send(screen, { name = "keyPress", key = "space", modifiers = {} })
+	send(screen, { window = screen.window, name = "keyPress", key = "space", modifiers = NO_MODIFIERS })
 
 	test.equal(presses(), 2, "and so does space")
 
@@ -495,7 +525,7 @@ test.skipIf(not canRender)("the pointer over a resizable edge is drawn as the cu
 	---@param x number
 	---@param y number
 	local function move(x, y)
-		send(screen, { name = "mouseMove", x = x, y = y })
+		send(screen, { window = screen.window, name = "mouseMove", x = x, y = y })
 	end
 
 	move(50, 70)
@@ -534,7 +564,7 @@ test.skipIf(not canRender)("an edge on a window with no such cursor is a hand", 
 		asked[#asked + 1] = "default"
 	end
 
-	send(screen, { name = "mouseMove", x = 100, y = 137 })
+	send(screen, { window = screen.window, name = "mouseMove", x = 100, y = 137 })
 
 	test.equal(asked[#asked], "hand2", "the bottom edge of a box is grabbed with a hand")
 
@@ -611,14 +641,16 @@ test.skipIf(not canRender)("cuts a line that does not fit to the room it has", f
 
 	screen:close()
 
+	local cutFirst, wholeLast = itemAt(cut, 1), itemAt(whole, #whole)
+	local rowFirst, rowSecond = itemAt(row, 1), itemAt(row, 2)
 	test.equal(#cut, 1, "a line asked to be cut is drawn once")
-	test.truthy(cut[1].last <= 39, string.format("and stops at its box, at %d", cut[1].last))
-	test.greater(whole[#whole].last, 40, "while one that was not draws past the box it is in")
-	test.greater(whole[#whole].last, cut[1].last, "which is shorter than what it would have been")
+	test.truthy(cutFirst.last <= 39, string.format("and stops at its box, at %d", cutFirst.last))
+	test.greater(wholeLast.last, 40, "while one that was not draws past the box it is in")
+	test.greater(wholeLast.last, cutFirst.last, "which is shorter than what it would have been")
 
 	test.equal(#row, 2, "a title beside a duration in a row is two things drawn")
-	test.truthy(row[1].last < row[2].first, "and the title stops before the time beside it starts")
-	test.greater(row[2].last, 60, "which is where the row put it")
+	test.truthy(rowFirst.last < rowSecond.first, "and the title stops before the time beside it starts")
+	test.greater(rowSecond.last, 60, "which is where the row put it")
 end)
 
 test.skipIf(not canRender)("lays a cut line out as wide as it was cut to", function()
@@ -654,54 +686,77 @@ test.skipIf(not canRender)("pastes into the field that has the keyboard, and cop
 	test.truthy(screen.clipboard ~= nil, "a screen has a clipboard of its own to paste from")
 
 	screen.clipboard:setText("pasted text")
-	send(screen, { name = "keyPress", key = "v", modifiers = { ctrl = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "v", modifiers = CTRL_MODIFIERS })
 
 	test.equal(#seen, 1, "the field is told what it holds after a paste")
-	test.equal(seen[1].value, "pasted text")
+	test.equal(itemAt(seen, 1).value, "pasted text")
 
 	-- What was pasted is behind the caret, so a second paste lands after it.
-	send(screen, { name = "keyPress", key = "v", modifiers = { ctrl = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "v", modifiers = CTRL_MODIFIERS })
 
-	test.equal(seen[2].value, "pasted textpasted text")
+	test.equal(itemAt(seen, 2).value, "pasted textpasted text")
 
 	-- A field of one line takes the first line of what was pasted: a paste of a paragraph into a
 	-- name is a name.
 	screen.clipboard:setText("first line\nsecond line")
-	send(screen, { name = "keyPress", key = "v", modifiers = { ctrl = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "v", modifiers = CTRL_MODIFIERS })
 
-	test.equal(seen[3].value, "pasted textpasted textfirst line")
+	test.equal(itemAt(seen, 3).value, "pasted textpasted textfirst line")
 
 	-- Copying takes the whole value, which is all a field without a selection has to give.
-	send(screen, { name = "keyPress", key = "c", modifiers = { ctrl = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "c", modifiers = CTRL_MODIFIERS })
 
-	test.equal(screen.clipboard:getText(), seen[3].value, "what the field holds is what the clipboard holds")
+	test.equal(screen.clipboard:getText(), itemAt(seen, 3).value, "what the field holds is what the clipboard holds")
 	test.equal(#seen, 3, "and copying changes nothing about the field")
 
-	send(screen, { name = "keyPress", key = "x", modifiers = { ctrl = true } })
+	send(screen, { window = screen.window, name = "keyPress", key = "x", modifiers = CTRL_MODIFIERS })
 
 	test.equal(screen.clipboard:getText(), "pasted textpasted textfirst line", "cutting copies it")
-	test.equal(seen[4].value, "", "and takes it out of the field")
+	test.equal(itemAt(seen, 4).value, "", "and takes it out of the field")
 
 	screen:close()
 end)
 
+---@class DroppedMessage
+---@field type "dropped"
+---@field paths string[]
+---@field x number
+---@field y number
+
+---@param paths string[]
+---@param x number
+---@param y number
+---@return DroppedMessage
+local function onDropped(paths, x, y)
+	local message = { type = "dropped", paths = paths, x = x, y = y }
+
+	return message
+end
+
 test.skipIf(not canRender)("gives files dropped on a window to the box they landed on", function()
 	local dropped = {}
 
+	---@param paths string[]
+	---@param x number
+	---@param y number
+	---@return DroppedMessage
+	local function recordDrop(paths, x, y)
+		local message = onDropped(paths, x, y)
+
+		dropped[#dropped + 1] = message
+
+		return message
+	end
+
 	local screen = aScreen(function()
 		return div():style(sty():fill():column()):children({
-			div():style(sty():w(200):h(60):bg("#202020")):onDrop(function(paths, x, y)
-				local message = { type = "dropped", paths = paths, x = x, y = y }
-
-				dropped[#dropped + 1] = message
-
-				return message
-			end),
+			div():style(sty():w(200):h(60):bg("#202020")):onDrop(recordDrop),
 			div():style(sty():w(200):h(60):bg("#101010")),
 		})
 	end)
 
 	local message = send(screen, {
+		window = screen.window,
 		name = "fileDrop",
 		paths = { "/music/one.flac", "/music/two.flac" },
 		x = 40,
@@ -715,7 +770,7 @@ test.skipIf(not canRender)("gives files dropped on a window to the box they land
 
 	-- A box that asked for nothing is not what a drop is for, and the event is left for the app,
 	-- which is what a screen that takes a file anywhere does.
-	test.falsy(send(screen, { name = "fileDrop", paths = { "/music/three.flac" }, x = 40, y = 100 }))
+	test.falsy(send(screen, { window = screen.window, name = "fileDrop", paths = { "/music/three.flac" }, x = 40, y = 100 }))
 	test.equal(#dropped, 1)
 
 	screen:close()
@@ -781,7 +836,7 @@ test.skipIf(not canRender)("a text field asks for the typing cursor, even when i
 		asked[#asked + 1] = "default"
 	end
 
-	send(screen, { name = "mouseMove", x = 50, y = 20 })
+	send(screen, { window = screen.window, name = "mouseMove", x = 50, y = 20 })
 	test.equal(asked[#asked], "text", "a field is typed in, not pressed")
 
 	screen:close()

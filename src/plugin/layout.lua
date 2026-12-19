@@ -10,7 +10,8 @@ local time = require("wonderland.time")
 -- only name: a handler, the string it draws. Both are the same arrays every repaint.
 local pointers = wonderlandElement.pointers
 local strings = wonderlandElement.strings
-local callbacks = wonderlandElement.callbacks
+local handlers = wonderlandElement.handlers
+local messages = wonderlandElement.messages
 local TEXT_INPUT = wonderlandElement.TEXT_INPUT
 local MULTILINE = wonderlandElement.MULTILINE
 local SLIDE = wonderlandElement.SLIDE
@@ -29,6 +30,11 @@ wonderlandElement.EDGE_TOP, wonderlandElement.EDGE_BOTTOM
 local function paintedBelow(z, order, blockZ, blockOrder)
 	return z < blockZ or (z == blockZ and order < blockOrder)
 end
+
+--- A message the layout sends itself rather than one an app asked for: a field whose input has
+--- changed and which is drawn again before the next frame.
+---@class wonderland.plugin.Layout.Internal
+---@field type "_inputRefresh"
 
 --- Where a node ended up, and which element it is.
 ---@class wonderland.plugin.Layout.Hit
@@ -58,7 +64,7 @@ end
 ---@param parentY number
 ---@param acceptFn? fun(element: wonderland.Element, absX: number, absY: number, node: wonderland.Node): boolean
 ---@param parentZ? number
----@param state { order: number }
+---@param state { order: number, blockZ: number?, blockOrder: number }
 ---@return wonderland.plugin.Layout.TopHit?
 local function findElementAtPosition(screen, index, x, y, parentX, parentY, acceptFn, parentZ, state)
 	---@type wonderland.Node
@@ -77,8 +83,10 @@ local function findElementAtPosition(screen, index, x, y, parentX, parentY, acce
 
 	-- The topmost box that takes the pointer: everything painted below it is out of reach, so the
 	-- walk records it and the answer is measured against it once the whole tree has been seen.
-	if node.visible ~= 0 and x >= absX and x <= absX + node.width and y >= absY and y <= absY + node.height
-	and bit.band(pointers[node.element].flags, BLOCKS) ~= 0
+	local blockedElement = pointers[node.element]
+	if node.visible ~= 0 and blockedElement ~= nil and x >= absX and x <= absX + node.width
+	and y >= absY and y <= absY + node.height
+	and bit.band(blockedElement.flags, BLOCKS) ~= 0
 	and (state.blockZ == nil or z > state.blockZ or (z == state.blockZ and order > state.blockOrder)) then
 		state.blockZ, state.blockOrder = z, order
 	end
@@ -104,6 +112,7 @@ local function findElementAtPosition(screen, index, x, y, parentX, parentY, acce
 
 	if x >= absX and x <= absX + node.width and y >= absY and y <= absY + node.height then
 		local element = pointers[node.element]
+		if element == nil then error("the element of a node is missing") end
 
 		-- What a box is given is where it is as well as what it is: which edge of it a point is on
 		-- is a question about the two together, and only a predicate that needs it is handed the
@@ -134,14 +143,15 @@ end
 ---@param acceptFn? fun(element: wonderland.Element, absX: number, absY: number, node: wonderland.Node): boolean
 ---@return wonderland.plugin.Layout.TopHit?
 local function findTopmostAt(screen, root, x, y, acceptFn)
-	local state = { order = 0 }
+	---@type { order: number, blockZ: number?, blockOrder: number }
+	local state = { order = 0, blockOrder = 0 }
 	---@type wonderland.plugin.Layout.TopHit?
 	local found = findElementAtPosition(screen, root, x, y, 0, 0, acceptFn, 0, state)
 
 	-- A box that takes the pointer covers what is painted below it, so a box down there is not the
 	-- one a press, a context menu or a drop lands on: the layer is the last thing it reaches.
-	if found ~= nil and state.blockZ ~= nil
-	and paintedBelow(found.z or 0, found.order or 0, state.blockZ, state.blockOrder) then
+	if found ~= nil and state.blockZ ~= nil and state.blockOrder ~= nil
+	and paintedBelow(assert(found.z), assert(found.order), state.blockZ, state.blockOrder) then
 		return nil
 	end
 
@@ -223,6 +233,7 @@ local function collectHover(screen, root, x, y)
 		top = top - 1
 
 		local node = refs[index]
+		if node == nil then error("a node in the hover walk is missing") end
 		local absX, absY = givenX + node.x, givenY + node.y
 		local z = node.zIndex > givenZ and node.zIndex or givenZ
 		order = order + 1
@@ -274,8 +285,8 @@ end
 ---@param parentY number
 ---@param depth number
 ---@param parentZ number?
----@param into wonderland.plugin.Layout.Hit[]
----@param state { order: number, blockZ: number?, blockOrder: number? }
+---@param into wonderland.plugin.Layout.TopHit[]
+---@param state { order: number, blockZ: number?, blockOrder: number }
 local function chainAtPosition(screen, index, x, y, parentX, parentY, depth, parentZ, into, state)
 	local node = screen:node(index)
 	local absX, absY = parentX + node.x, parentY + node.y
@@ -289,10 +300,11 @@ local function chainAtPosition(screen, index, x, y, parentX, parentY, depth, par
 	state.order = state.order + 1
 	local order = state.order
 
-	if inside then
-		local element = pointers[node.element]
+		if inside then
+			local element = pointers[node.element]
+			if element == nil then error("the element of a node is missing") end
 
-		into[#into + 1] = {
+			into[#into + 1] = {
 		element = element,
 		node = node,
 		index = index,
@@ -322,19 +334,21 @@ end
 ---@param root number
 ---@param x number
 ---@param y number
----@return wonderland.plugin.Layout.Hit[]
+---@return wonderland.plugin.Layout.TopHit[]
 local function pointerChain(screen, root, x, y)
+	---@type wonderland.plugin.Layout.TopHit[]
 	local chain = {}
-	local state = { order = 0 }
+	---@type { order: number, blockZ: number?, blockOrder: number }
+	local state = { order = 0, blockOrder = 0 }
 
 	chainAtPosition(screen, root, x, y, 0, 0, 0, 0, chain, state)
 
 	local blockZ, blockOrder = state.blockZ, state.blockOrder
-	if blockZ ~= nil then
+	if blockZ ~= nil and blockOrder ~= nil then
 		local kept = 1
 		for at = 1, #chain do
 			local hit = chain[at]
-			if not paintedBelow(hit.z, hit.order, blockZ, blockOrder) then
+			if not paintedBelow(assert(hit.z), assert(hit.order), blockZ, blockOrder) then
 				chain[kept] = hit
 				kept = kept + 1
 			end
@@ -354,7 +368,7 @@ end
 ---@field grab number
 ---@field thumb number
 ---@field max number
----@field change any
+---@field change unknown
 
 --- Where the pointer is and whether its button is held, which is what an element's hover and
 --- active styles are picked from.
@@ -385,7 +399,7 @@ end
 ---@field caretAt number? # And when it last came or went
 ---@field hoverKey number? # The hovered set the frame the gpu has was built with: see `Screen:markPointer`
 ---@field hoverTag number? # And the other half of it, so two sets that agree on one still differ
----@field hoverElements table<number, number>? # And the elements themselves, by the slot each was in
+---@field hoverElements table<number, number> # And the elements themselves, by the slot each was in
 ---@field hoverCount number? # How many elements it holds, and whether the button was held with them
 ---@field hoverPressed boolean?
 ---@field hoverX number? # Where the pointer was when the set was found, which is what says a frame
@@ -421,8 +435,8 @@ end
 ---@field repeatMods winit.KeyModifiers? # And the modifiers it went down with
 ---@field repeatAt number? # When the next one of them is due, on the ui's clock: nothing of it means the hold has just begun
 ---@field repeatTyped string? # And what the key it is repeating types, which is not always the key: see `typedBy`
----@field lastPressX any
----@field lastPressY any
+---@field lastPressX number
+---@field lastPressY number
 
 -- How a key that is held repeats: the wait before it starts at all, and how long there is between
 -- the ones after it. The wait is what tells one key from a hold of it -- a key that lingers as long
@@ -480,7 +494,7 @@ local function repeats(key, modifiers, typed)
 	return key == "space" or (#key == 1 and key:byte(1) >= 32)
 end
 
----@class wonderland.plugin.Layout<Message>: wonderland.Plugin
+---@class wonderland.plugin.Layout<Message = unknown>: wonderland.Plugin<Message>
 ---@field clipboard winit.Clipboard? # Where a paste comes from and a copy goes, where the app has one
 ---@field textPlugin wonderland.plugin.Text
 ---@field renderPlugin wonderland.plugin.Render?
@@ -489,12 +503,12 @@ end
 ---@field refreshView fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow)
 ---@field getCaret fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow): wonderland.Element?, number?, number?, number?, number?
 ---@field getInput fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow): string?, number?
----@field edit fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow, from: number, to: number, text: string, cursor: number?): any?
+---@field edit fun(self: wonderland.plugin.Layout<Message>, window: wonderland.RenderWindow, from: number, to: number, text: string, cursor: number?): Message | wonderland.plugin.Layout.Internal?
 ---@field getFocusedId fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow): string?
 ---@field setFocus fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow, id: string?)
 ---@field getCursorPos fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow): number
 ---@field size fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow): number, number
----@field key fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string?): any?
+---@field key fun(self: wonderland.plugin.Layout<Message>, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string): Message | wonderland.plugin.Layout.Internal?
 ---@field keyRepeatDelay number # The wait before a held key repeats, in seconds
 ---@field keyRepeatInterval number # And the time between the repeats after it, nought for none of them
 local Layout = {}
@@ -519,7 +533,9 @@ end
 ---@param window wonderland.RenderWindow
 ---@param self wonderland.plugin.Layout
 function Layout:register(window)
-	self.contexts[window] = { window = window, focusedName = nil, cursorPos = 0, screen = UILayout.new()}
+	---@type wonderland.plugin.Layout.Context
+	local ctx = { window = window, focusedName = nil, cursorPos = 0, hoverElements = {}, lastPressX = 0, lastPressY = 0, screen = UILayout.new() }
+	self.contexts[window] = ctx
 	self:refreshView(window)
 end
 
@@ -564,15 +580,10 @@ end
 --- so the slot a box under the pointer was in is the slot it is in: what the last solve marked is
 --- what the next build marks, until a solve says the pointer is over something else.
 ---@param ctx wonderland.plugin.Layout.Context
----@param elements ffi.cdata* # The elements a walk marked, in the order the painter reaches them
+---@param elements table<number, number> # The elements a walk marked, in the order the painter reaches them
 ---@param count number
 local function keepHover(ctx, elements, count)
 	local kept = ctx.hoverElements
-
-	if kept == nil then
-		kept = {}
-		ctx.hoverElements = kept
-	end
 
 	-- Slots left from a bigger set are cleared rather than left as the numbers of an earlier
 	-- screen's boxes: what a frame reads is the first `count`, and a kept slot past it is a
@@ -653,6 +664,7 @@ function Layout:refreshView(window)
 
 			if index <= available then
 				local element = pointers[index]
+				if element == nil then error("a hovered element is missing") end
 
 				wonderlandElement.hovering(element, true)
 
@@ -719,6 +731,7 @@ function Layout:refreshView(window)
 
 				if index <= available then
 					local element = pointers[index]
+					if element == nil then error("a hovered element is missing") end
 
 					wonderlandElement.hovering(element, false)
 					wonderlandElement.pressing(element, false)
@@ -823,8 +836,9 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager)
 
 		if node.run ~= 0 and bit.band(node.styleFlags, style.PRESENT.ellipsis) ~= 0 then
 			local element = pointers[node.element]
-			local font = element.fontId ~= 0 and fontManager:get(element.fontId)
-			local text = element.text ~= 0 and strings[element.text]
+			if element == nil then error("the element of a text node is missing") end
+			local font = element.fontId ~= 0 and fontManager:get(element.fontId) or nil
+			local text = element.text ~= 0 and strings[element.text] or nil
 			local width = math.min(node.width, room - x) - node.paddingLeft - node.paddingRight
 
 			if font ~= nil and text ~= nil and width > 0 then
@@ -1025,7 +1039,7 @@ end
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param shape string?
 local function setShape(ctx, shape)
-	local window = ctx.window
+	local window = assert(ctx.window)
 
 	if shape ~= nil and not hasCursor(window, shape) then
 		shape = "hand2"
@@ -1061,6 +1075,7 @@ local function findElementById(element, id)
 
 	while top > 0 do
 		local at = searchStack[top]
+		if at == nil then error("the element stack lost an element") end
 
 		top = top - 1
 
@@ -1089,11 +1104,25 @@ end
 local DOUBLE_CLICK_THRESHOLD = 0.3 -- seconds
 local DOUBLE_CLICK_SLOP = 4 -- pixels a pointer may drift between the two presses
 
+--- What an input handler answered: its message, or the layout's own refresh signal where it
+--- answered nothing.
+---@generic Message
+---@param handler fun(edited: string): Message?
+---@param edited string
+---@return Message | wonderland.plugin.Layout.Internal
+local function inputAnswer(handler, edited)
+	local answer = handler(edited)
+
+	return handler(edited) or { type = "_inputRefresh"}
+end
+
 --- What a box that scrolls says about being scrolled: a handler that is asked, or a message that is
 --- the answer as it is. Which of the two it is is what an element was given -- see `:onScroll`.
----@param handler any
+---@generic Message
+---@param handler wonderland.ScrollHandler<Message> | Message
 ---@param by number? # How far a wheel asks the content to move
 ---@param to number? # Or where a bar dragged puts it
+---@return Message?
 local function scrollMessage(handler, by, to)
 	if handler == nil then
 		return nil
@@ -1107,12 +1136,16 @@ local function scrollMessage(handler, by, to)
 end
 
 --- What a box is asked when it is pressed with a button that is not the left one: a context menu.
----@param handler any
+---@generic Message
+---@param handler wonderland.ContextMenuHandler<Message> | Message
 ---@param x number
 ---@param y number
 ---@param width number
 ---@param height number
 ---@param modifiers winit.KeyModifiers?
+---@param windowX number
+---@param windowY number
+---@return Message?
 local function contextMessage(handler, x, y, width, height, modifiers, windowX, windowY)
 	if handler == nil then
 		return nil
@@ -1126,10 +1159,12 @@ local function contextMessage(handler, x, y, width, height, modifiers, windowX, 
 end
 
 --- What a box is asked when files are dropped on it: the paths, and where in the box they landed.
----@param handler any
+---@generic Message
+---@param handler wonderland.DropHandler<Message> | Message
 ---@param paths string[]
 ---@param x number
 ---@param y number
+---@return Message?
 local function dropMessage(handler, paths, x, y)
 	if handler == nil then
 		return nil
@@ -1210,6 +1245,7 @@ local function collectFocusable(element, into)
 
 	while child ~= 0 do
 		local childElement = pointers[child]
+		if childElement == nil then error("a child element is missing") end
 
 		collectFocusable(childElement, into)
 		child = childElement.nextSibling
@@ -1247,7 +1283,7 @@ end
 --- from the end of the box. A resize is measured from where the pointer was when it took hold of
 --- the edge, since what it reports is the size the box was plus how far the pointer has come.
 ---@class wonderland.plugin.Layout.Drag
----@field change fun(value: number): any
+---@field change fun(value: number): unknown
 ---@field x number # Where the pointer is measured from, absolute
 ---@field y number
 ---@field span number # And how far along from there the high end of the slider is
@@ -1316,7 +1352,7 @@ local function resizeFor(hit, element, x, y)
 	local grows = edge == EDGE_RIGHT or edge == EDGE_BOTTOM
 
 	return {
-	change = callbacks[element.onchange],
+	change = handlers[element.onchange],
 	x = x,
 	y = y,
 	span = 0,
@@ -1349,6 +1385,7 @@ local function dragFor(screen, hit, element)
 
 	for at = 0, node.childCount - 1 do
 			local child = screen.refs[screen.childIndices[node.firstChild + at - 1]]
+			if child == nil then error("a child node is missing") end
 
 			if child.thumb ~= 0 then
 				nub = across and child.width or child.height
@@ -1357,7 +1394,7 @@ local function dragFor(screen, hit, element)
 		end
 
 	return {
-	change = callbacks[element.onchange],
+	change = handlers[element.onchange],
 	x = hit.absX + lead + (across and nub / 2 or 0),
 	y = hit.absY + lead + (across and 0 or nub / 2),
 	span = (across and node.width or node.height) - lead - trail - borders - nub,
@@ -1479,7 +1516,7 @@ end
 ---
 --- A character is one to four bytes, so what is refused is a key that types nothing printable rather
 --- than a key that types more than one byte.
----@param event winit.Event
+---@param event wonderland.KeyPressEvent
 local function typedBy(event)
 	local text = event.text
 
@@ -1636,13 +1673,14 @@ end
 --- is the byte the caret is left before. An on-screen keyboard with an edit box of its own sends
 --- what it typed through here, and hears the field the way a key hears it: the field's `oninput`
 --- is called with the value the edit left, and what it answers is returned as a message.
+---@generic Message
 ---@param window wonderland.RenderWindow
 ---@param from number
 ---@param to number
 ---@param text string
 ---@param cursor number? # Where the caret goes afterwards; the end of the inserted text by default
----@return any? message
----@param self wonderland.plugin.Layout
+---@return Message | wonderland.plugin.Layout.Internal? message
+---@param self wonderland.plugin.Layout<Message>
 function Layout:edit(window, from, to, text, cursor)
 	local ctx = self.contexts[window]
 
@@ -1669,19 +1707,20 @@ function Layout:edit(window, from, to, text, cursor)
 	ctx.anchorPos = nil
 	ctx.caretAtEnd = nil
 
-	local handler = callbacks[element.oninput]
+	local handler = handlers[element.oninput]
 
-	return handler and handler(edited) or { type = "_inputRefresh"}
+	return handler and inputAnswer(handler, edited) or { type = "_inputRefresh"}
 end
 
 --- A press on a scroll bar, as the message it comes to: the bar is the box's own, so what it does
 --- is scroll that box. Taking hold of the thumb drags it; pressing the track beside it takes the
 --- thumb to the pointer, which is what a track is for.
+---@generic Message
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param x number
 ---@param y number
----@return any? message
----@param self wonderland.plugin.Layout
+---@return Message? message
+---@param self wonderland.plugin.Layout<Message>
 function Layout:barPress(ctx, x, y)
 	local chain = pointerChain(assert(ctx.screen), assert(ctx.root), x, y)
 
@@ -1713,7 +1752,7 @@ function Layout:barPress(ctx, x, y)
 				grab = grab,
 				thumb = thumb,
 				max = bar.max,
-				change = callbacks[hit.element.onscroll],
+				change = handlers[hit.element.onscroll] or messages[hit.element.onscroll],
 				}
 
 				return scrollMessage(ctx.barDrag.change, nil, math.min(math.max(position, 0), 1) * bar.max)
@@ -1753,6 +1792,7 @@ end
 --- into a name is a name; a paragraph takes the lines it has room for, since a limit on a
 --- paragraph is a limit on what it holds. Nothing is written to the clipboard by a field with
 --- nothing in it, and a paste of nothing is no edit at all.
+---@generic Message
 ---@param element wonderland.Element
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param key string
@@ -1760,9 +1800,9 @@ end
 ---@param cursor number
 ---@param from number # The first byte a selection covers, or the caret where there is none
 ---@param to number
----@param edit fun(edited: string): any?
----@return any? message
----@param self wonderland.plugin.Layout
+---@param edit fun(edited: string): Message | wonderland.plugin.Layout.Internal?
+---@return Message | wonderland.plugin.Layout.Internal? message
+---@param self wonderland.plugin.Layout<Message>
 function Layout:clipboardKey(element, ctx, key, value, cursor, from, to, edit)
 	local clipboard = self.clipboard
 
@@ -1830,10 +1870,11 @@ end
 --- What a field is left holding is its value with the caret at the end of it, which is where a
 --- focus that arrived by keyboard has been: tabbing into a field is what a person does to replace
 --- what is in it.
+---@generic Message
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param backwards boolean?
----@return any? message
----@param self wonderland.plugin.Layout
+---@return Message | wonderland.plugin.Layout.Internal? message
+---@param self wonderland.plugin.Layout<Message>
 function Layout:focusNext(ctx, backwards)
 	if ctx.ui == nil then
 		return nil
@@ -1866,6 +1907,7 @@ function Layout:focusNext(ctx, backwards)
 	end
 
 	local element = focusable[next]
+	if element == nil then return nil end
 
 	ctx.focusedName = wonderlandElement.nameOf(element)
 	ctx.cursorPos = #wonderlandElement.inputOf(element)
@@ -1957,12 +1999,13 @@ end
 --- display repeats a held key, and so does the library -- see `Layout:event`, which says what is
 --- repeating, and `UI:tick`, which is what has the clock -- and every one of those is the same key
 --- doing the same thing to the value the one before it left.
+---@generic Message
 ---@param window wonderland.RenderWindow
 ---@param key string # The key itself, which is what a named key is handled as
 ---@param modifiers winit.KeyModifiers?
 ---@param typed string # What the key types, which is what a field takes of it and not always the key: the key itself where it types nothing of its own
----@return any? message
----@param self wonderland.plugin.Layout
+---@return Message | wonderland.plugin.Layout.Internal? message
+---@param self wonderland.plugin.Layout<Message>
 function Layout:key(window, key, modifiers, typed)
 	local ctx = self.contexts[window]
 
@@ -1991,7 +2034,9 @@ function Layout:key(window, key, modifiers, typed)
 	-- pointer when it is the thing the keyboard is on: return or space takes it.
 	if bit.band(element.flags, TEXT_INPUT) == 0 then
 		if (key == "return" or key == "space") and element.onclick ~= 0 then
-			return callbacks[element.onclick]
+			if handlers[element.onclick] ~= nil then return nil end
+
+			return messages[element.onclick]
 		end
 
 		return nil
@@ -2008,13 +2053,12 @@ function Layout:key(window, key, modifiers, typed)
 	--- The value an edit left the field with, kept for the keys before the next frame and
 	--- reported to the app.
 	---@param edited string
-	---@return any?
 	local function edit(edited)
 		ctx.typed = edited
 
-		local handler = callbacks[element.oninput]
+		local handler = handlers[element.oninput]
 
-		return handler and handler(edited) or { type = "_inputRefresh"}
+		return handler and inputAnswer(handler, edited) or { type = "_inputRefresh"}
 	end
 
 	--- The bytes a selection covers, from the earlier end, clamped to what the value holds: the
@@ -2065,7 +2109,7 @@ function Layout:key(window, key, modifiers, typed)
 	--- forgets the selection, and with shift held it keeps the other end of it where it was, which is
 	--- how a selection is made with the keyboard.
 	---@param at number
-	---@return any?
+	---@return wonderland.plugin.Layout.Internal
 	local function moveTo(at)
 		if modifiers ~= nil and modifiers.shift == true then
 			if ctx.anchorPos == nil then
@@ -2087,7 +2131,7 @@ function Layout:key(window, key, modifiers, typed)
 		ctx.anchorPos = nil
 		return { type = "_inputRefresh"}
 	elseif key == "return" then
-		local submit = callbacks[element.onsubmit]
+		local submit = handlers[element.onsubmit]
 
 		-- A paragraph takes the break, and control with return is what sends it: a
 		-- field that is one line has nothing to break, so return sends it.
@@ -2174,7 +2218,7 @@ function Layout:key(window, key, modifiers, typed)
 		elseif key == "v" or key == "c" or key == "x" then
 			local from, to = selected()
 
-			local clipboardKey = self.clipboardKey --[[@as fun(self: wonderland.plugin.Layout, element: wonderland.Element, ctx: wonderland.plugin.Layout.Context, key: string, value: string, cursor: number, from: number, to: number, edit: fun(edited: string): unknown?): unknown?]]
+			local clipboardKey = self.clipboardKey
 			return clipboardKey(self, element, ctx, key, value, cursor, from, to, edit)
 		end
 	elseif key == "space" then
@@ -2189,7 +2233,7 @@ end
 
 ---@generic Message
 ---@param self wonderland.plugin.Layout<Message>
----@param event winit.Event
+---@param event wonderland.Event
 ---@return Message?
 function Layout:event(event)
 	if event.name == "focusOut" then
@@ -2218,7 +2262,7 @@ function Layout:event(event)
 			local hit = findTopmostAt(assert(ctx.screen), assert(ctx.root), event.x, event.y, hasTouchDrag)
 
 			if hit ~= nil then
-				(capture --[[@as fun(self: any, hold: number?, id: number?): boolean?]])(window, TOUCH_HOLD, event.id)
+				capture(window, TOUCH_HOLD, event.id)
 			end
 		end
 	elseif event.name == "mouseLeave" then
@@ -2298,7 +2342,9 @@ function Layout:event(event)
 
 			if blockOrder == 0 or not paintedBelow(z, order, blockZ, blockOrder) then
 				local node = refs[hoverHitIndex[at]]
+				if node == nil then error("a node in the hover hits is missing") end
 				local element = pointers[node.element]
+				if element == nil then error("an element in the hover hits is missing") end
 				local flags = element.flags
 
 				if node.visible ~= 0 then
@@ -2348,7 +2394,7 @@ function Layout:event(event)
 		setShape(ctx, edge or (anyTextInput and "text" or anyWithMouseDown and "hand2" or nil))
 
 		if handler ~= nil then
-			local tell = callbacks[handler.onmousemove]
+			local tell = handlers[handler.onmousemove]
 
 			if tell then
 				-- An element that answers the pointer draws where it is, which is a frame of
@@ -2360,6 +2406,7 @@ function Layout:event(event)
 		end
 	elseif event.name == "mousePress" then
 		local ctx = self.contexts[event.window]
+		if ctx == nil then return nil end
 		setPointer(ctx, event.x, event.y, true)
 
 		-- A press is the hand leaving the keyboard: what was repeating stops, whether or not it
@@ -2378,7 +2425,7 @@ function Layout:event(event)
 			hasContextMenu)
 
 			if pressed then
-				return contextMessage(callbacks[pressed.element.oncontextmenu], event.x - pressed.absX,
+				return contextMessage(handlers[pressed.element.oncontextmenu] or messages[pressed.element.oncontextmenu], event.x - pressed.absX,
 				event.y - pressed.absY, pressed.node.width, pressed.node.height, ctx.modifiers,
 				event.x, event.y)
 			end
@@ -2468,7 +2515,7 @@ function Layout:event(event)
 			-- what a press is for, and a press that changes the screen still shows its feedback for
 			-- the frames that follow. What the handler answers is nothing, so the click below is
 			-- still the message the app is told.
-			local drew = callbacks[info.element.onpress]
+			local drew = handlers[info.element.onpress]
 
 			if drew ~= nil then
 				drew(event.x - info.absX, event.y - info.absY, info.node.width, info.node.height,
@@ -2504,14 +2551,18 @@ function Layout:event(event)
 				end
 
 				if info.element.ondblclick ~= 0 then
-					return callbacks[info.element.ondblclick]
+					if handlers[info.element.ondblclick] ~= nil then return nil end
+
+					return messages[info.element.ondblclick]
 				end
 
 				return nil
 			end
 
 			if info.element.onclick ~= 0 then
-				return callbacks[info.element.onclick]
+				if handlers[info.element.onclick] ~= nil then return nil end
+
+				return messages[info.element.onclick]
 			end
 
 			if bit.band(info.element.flags, SLIDE) ~= 0 then
@@ -2523,7 +2574,7 @@ function Layout:event(event)
 				return report(drag, event.x, event.y)
 			end
 
-			local pressed = callbacks[info.element.onmousedown]
+			local pressed = handlers[info.element.onmousedown]
 
 			if pressed then
 				local relX = event.x - info.absX
@@ -2541,7 +2592,7 @@ function Layout:event(event)
 		local x, y = event.x, event.y
 		if x == nil and ctx and ctx.pointer ~= nil then x, y = ctx.pointer.x, ctx.pointer.y end
 
-		if ctx and x ~= nil and (event.dy ~= 0 or event.dx ~= 0) then
+		if ctx and x ~= nil and y ~= nil and (event.dy ~= 0 or event.dx ~= 0) then
 			local hit = wheelTarget(ctx, x, y)
 
 			if hit ~= nil and hit.element.onscroll ~= 0 then
@@ -2560,13 +2611,13 @@ function Layout:event(event)
 					end
 					local to = math.min(math.max(from + event.dy, 0), bar.max)
 					ctx.touchScroll = { index = hit.index, to = to, at = time.now() }
-					return scrollMessage(callbacks[hit.element.onscroll], nil, to)
+					return scrollMessage(handlers[hit.element.onscroll] or messages[hit.element.onscroll], nil, to)
 				end
 
 				-- How far a wheel asks the content to move is the app's to work out: a row of a
 				-- list and a page of a document are not the same distance, and what the platform
 				-- reports is the wheel turning rather than the distance.
-				return scrollMessage(callbacks[hit.element.onscroll], event.dy ~= 0 and event.dy or event.dx, nil)
+				return scrollMessage(handlers[hit.element.onscroll] or messages[hit.element.onscroll], event.dy ~= 0 and event.dy or event.dx, nil)
 			end
 		end
 	elseif event.name == "fileDrop" then
@@ -2580,7 +2631,7 @@ function Layout:event(event)
 			hasDrop)
 
 			if hit then
-				return dropMessage(callbacks[hit.element.ondrop], event.paths or {}, event.x - hit.absX,
+				return dropMessage(handlers[hit.element.ondrop] or messages[hit.element.ondrop], event.paths or {}, event.x - hit.absX,
 				event.y - hit.absY)
 			end
 		end
@@ -2601,18 +2652,17 @@ function Layout:event(event)
 		-- What the key types is what it does to the field, and the key itself is what it types where it
 		-- types nothing of its own: a named key is one of those, and is handled as itself.
 		local typed = typedBy(event) or event.key
-		local keyHandler = self.key --[[@as fun(self: wonderland.plugin.Layout, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string): unknown?]]
+		local keyHandler = self.key
 		local message = keyHandler(self, event.window, event.key, event.modifiers, typed)
-
-		-- What is held, as the keyboard last said: a mouse event does not carry the modifiers, and
-		-- a menu or a range of rows is what the modifiers were asked about.
-		ctx.modifiers = event.modifiers
 
 		-- What is held down from here: the key the ui is to repeat, at the rate it was given. A press
 		-- of a key is a press of it whatever the clock was doing -- a key pressed again while the
 		-- clock is repeating the same one is a key of its own, and the wait before it repeats starts
 		-- here rather than going on with the hold before it.
 		if ctx then
+			-- What is held, as the keyboard last said: a mouse event does not carry the modifiers, and
+			-- a menu or a range of rows is what the modifiers were asked about.
+			ctx.modifiers = event.modifiers
 			ctx.repeatKey, ctx.repeatMods, ctx.repeatAt, ctx.repeatTyped = nil, nil, nil, nil
 
 			if repeats(event.key, event.modifiers, typed) and ctx.focusedName then
@@ -2641,6 +2691,7 @@ function Layout:event(event)
 		end
 	elseif event.name == "mouseRelease" then
 		local ctx = self.contexts[event.window]
+		if ctx == nil then return nil end
 		setPointer(ctx, event.x, event.y, false)
 
 		local button = event.button or 1
@@ -2678,7 +2729,7 @@ function Layout:event(event)
 		local ended = findTopmostAt(assert(ctx.screen), assert(ctx.root), event.x, event.y, hasPressEnd)
 
 		if ended ~= nil then
-			local tell = callbacks[ended.element.onpressend]
+			local tell = handlers[ended.element.onpressend]
 
 			if tell ~= nil then
 				tell()
@@ -2690,7 +2741,7 @@ function Layout:event(event)
 		if info then
 			local relX = event.x - info.absX
 			local relY = event.y - info.absY
-			local released = callbacks[info.element.onmouseup]
+			local released = handlers[info.element.onmouseup]
 
 			if released then
 				return released(relX, relY, info.node.width, info.node.height, ctx.modifiers)

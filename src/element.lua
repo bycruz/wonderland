@@ -20,7 +20,7 @@ local style = require("wonderland.style")
 
 local element = {}
 
-ffi.cdef [[
+ffi.cdef[[
 	typedef struct {
 		uint32_t baseStyle, hoverStyle, activeStyle, focusStyle;  // what it looks like
 		uint32_t text, name, inputValue;  // strings of this frame, by handle
@@ -111,7 +111,7 @@ element.EDGE_BOTTOM = 3
 --- fields are spelled out here: it is the only way to get them checked. The ones that
 --- hold a number are a handle -- `text`, `name`, `run`, the handlers -- and are read
 --- through the arrays the frame keeps, not as strings or functions.
----@class wonderland.Element<T>: ffi.cdata*
+---@class wonderland.Element<T = unknown>: wl_element
 ---@field baseStyle number # The slot of the style it is laid out and drawn with
 ---@field hoverStyle number # And the one used while the pointer is over it, 0 for none
 ---@field activeStyle number # And the one used while it is held down
@@ -122,6 +122,7 @@ element.EDGE_BOTTOM = 3
 ---@field run number # The line it measured into, by handle
 ---@field valueRun number # And the line what is typed into it measured into, where it is sized by it
 ---@field childFirst number
+---@field childLast number
 ---@field childCount number
 ---@field nextSibling number
 ---@field onclick number
@@ -150,30 +151,31 @@ element.EDGE_BOTTOM = 3
 ---@field flags number
 ---@field index number
 ---@field frame number
----@field style fun(self: wonderland.Element, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element
----@field hover fun(self: wonderland.Element, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element
----@field active fun(self: wonderland.Element, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element
----@field focus fun(self: wonderland.Element, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element
----@field children fun(self: wonderland.Element, ...: wonderland.IntoElement | wonderland.IntoElement[]): wonderland.Element
----@field canvas fun(self: wonderland.Element, draw: fun(canvas: wonderland.Canvas)): wonderland.Element
----@field named fun(self: wonderland.Element, name: string): wonderland.Element
----@field data fun(self: wonderland.Element, data: any): wonderland.Element
----@field input fun(self: wonderland.Element, opts: wonderland.InputOpts<any>): wonderland.Element
----@field slider fun(self: wonderland.Element, opts: wonderland.SliderOpts<any>): wonderland.Element
----@field resize fun(self: wonderland.Element, opts: wonderland.ResizeOpts<any>): wonderland.Element
----@field thumb fun(self: wonderland.Element): wonderland.Element
----@field scroll fun(self: wonderland.Element, offset: number): wonderland.Element
----@field blockPointer fun(self: wonderland.Element): wonderland.Element
----@field onMouseMove fun(self: wonderland.Element, message: any): wonderland.Element
----@field onClick fun(self: wonderland.Element, message: any): wonderland.Element
----@field onPress fun(self: wonderland.Element, cons: wonderland.PressHandler): wonderland.Element
----@field onPressEnd fun(self: wonderland.Element, cons: fun()): wonderland.Element
----@field onMouseDown fun(self: wonderland.Element, cons: fun(x: number, y: number, elementWidth: number, elementHeight: number): any): wonderland.Element
----@field onMouseUp fun(self: wonderland.Element, message: any): wonderland.Element
----@field onDoubleClick fun(self: wonderland.Element, message: any): wonderland.Element
----@field onScroll fun(self: wonderland.Element, cons: wonderland.ScrollHandler): wonderland.Element
----@field onContextMenu fun(self: wonderland.Element, cons: wonderland.ContextMenuHandler): wonderland.Element
----@field onDrop fun(self: wonderland.Element, cons: wonderland.DropHandler): wonderland.Element
+---@field style fun(self: wonderland.Element<T>, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element<T>
+---@field hover fun(self: wonderland.Element<T>, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element<T>
+---@field active fun(self: wonderland.Element<T>, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element<T>
+---@field focus fun(self: wonderland.Element<T>, value: wonderland.StyleBuilder | wonderland.Style): wonderland.Element<T>
+---@field children fun(self: wonderland.Element<T>, ...: wonderland.IntoElement | wonderland.IntoElement[]): wonderland.Element<T>
+---@field canvas fun(self: wonderland.Element<T>, draw: fun(canvas: wonderland.Canvas)): wonderland.Element<T>
+---@field clip fun(self: wonderland.Element<T>): wonderland.Element<T>
+---@field named fun(self: wonderland.Element<T>, name: string): wonderland.Element<T>
+---@field data fun(self: wonderland.Element<T>, data: unknown): wonderland.Element<T>
+---@field input fun(self: wonderland.Element<T>, opts: wonderland.InputOpts<T>): wonderland.Element<T>
+---@field slider fun(self: wonderland.Element<T>, opts: wonderland.SliderOpts<T>): wonderland.Element<T>
+---@field resize fun(self: wonderland.Element<T>, opts: wonderland.ResizeOpts<T>): wonderland.Element<T>
+---@field thumb fun(self: wonderland.Element<T>): wonderland.Element<T>
+---@field scroll fun(self: wonderland.Element<T>, offset: number): wonderland.Element<T>
+---@field blockPointer fun(self: wonderland.Element<T>): wonderland.Element<T>
+---@field onMouseMove fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
+---@field onClick fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
+---@field onPress fun(self: wonderland.Element<T>, cons: wonderland.PressHandler): wonderland.Element<T>
+---@field onPressEnd fun(self: wonderland.Element<T>, cons: fun()): wonderland.Element<T>
+---@field onMouseDown fun(self: wonderland.Element<T>, cons: fun(x: number, y: number, elementWidth: number, elementHeight: number, modifiers: winit.KeyModifiers?): T?): wonderland.Element<T>
+---@field onMouseUp fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
+---@field onDoubleClick fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
+---@field onScroll fun(self: wonderland.Element<T>, cons: wonderland.ScrollHandler<T>): wonderland.Element<T>
+---@field onContextMenu fun(self: wonderland.Element<T>, cons: wonderland.ContextMenuHandler<T> | table<string, T>): wonderland.Element<T>
+---@field onDrop fun(self: wonderland.Element<T>, cons: wonderland.DropHandler<T>): wonderland.Element<T>
 local Element = {}
 element.Element = Element
 
@@ -181,23 +183,26 @@ element.Element = Element
 
 --- What a box that scrolls is asked about being scrolled: how far a wheel moved it, or where a bar
 --- dragged to, and one of the two is always nothing. It answers with the message the app is told.
----@alias wonderland.ScrollHandler fun(by: number?, to: number?): any?
+---@alias wonderland.ScrollHandler<Message = unknown> fun(by: number?, to: number?): Message?
 
 --- What a box is asked when it is pressed with a button that is not the left one, and what it
 --- answers with: the message the app is told. The modifiers are the ones held when it was pressed,
 --- which is the last the keyboard said.
----@alias wonderland.ContextMenuHandler fun(x: number, y: number, width: number, height: number, modifiers: winit.KeyModifiers?, windowX: number, windowY: number): any?
+---@alias wonderland.ContextMenuHandler<Message = unknown> fun(x: number, y: number, width: number, height: number, modifiers: winit.KeyModifiers?, windowX: number, windowY: number): Message?
 
 --- What a box is asked when files are dropped on it: the paths, and where in the box they landed.
 --- It answers with the message the app is told.
----@alias wonderland.DropHandler fun(paths: string[], x: number, y: number): any?
+---@alias wonderland.DropHandler<Message = unknown> fun(paths: string[], x: number, y: number): Message?
 
 --- What a box that draws its own press is told when the left button goes down on it: where in the
 --- box the press landed, how big the box is, and whether a finger made it -- a touch screen reads
 --- a finger as the left button, so the flag is what tells one from a mouse. It is told before the
 --- click, so feedback starts even for the press that answers by changing what is on the screen, and
 --- what it answers is not a message: see `:onPress`.
----@alias wonderland.PressHandler fun(x: number, y: number, width: number, height: number, touch: boolean): any?
+---@alias wonderland.PressHandler fun(x: number, y: number, width: number, height: number, touch: boolean): unknown?
+
+--- A function stored in the frame's handler array: a callback an element answers with.
+---@alias wonderland.Element.Handler fun(...): unknown
 
 -- The calls live in their own table rather than on the element: a table is what an ffi
 -- metatype is given for `__index`, and a field of a struct is read before it is asked
@@ -221,7 +226,7 @@ local SHIFT, MASK = 9, BLOCK - 1
 local SIZE = assert(ffi.sizeof("wl_element"))
 
 local blocks = {}
----@type table<number, wonderland.Element>
+---@type wonderland.Element[]
 local pointers = {} -- the elements of this frame, by index, which is what a node holds
 local count = 0
 local frame = 1
@@ -229,15 +234,27 @@ local frame = 1
 -- The values of this frame that are not numbers: a string a line draws, a handler a click
 -- sends, whatever an element carries. They are held by index and the index spaces are
 -- shared, so an element's `text` and its `name` are two handles into the same array.
-local strings, stringCount = {}, 0
-local callbacks, callbackCount = {}, 0
-local runs, runCount = {}, 0
-local data, dataCount = {}, 0
+---@type string[]
+local strings = {}
+local stringCount = 0
+---@type wonderland.Element.Handler[]
+local handlers = {}
+---@type unknown[]
+local messages = {}
+local callbackCount = 0
+---@type wonderland.font.Run[]
+local runs = {}
+local runCount = 0
+---@type unknown[]
+local data = {}
+local dataCount = 0
 
 ---@param index number
 ---@return wonderland.Element
 function element.at(index)
-	return pointers[index]
+	local elementValue = pointers[index]
+	if elementValue == nil then error("no element is in that slot") end
+	return elementValue
 end
 
 ---@param value string
@@ -249,7 +266,7 @@ local function pushString(value)
 	return stringCount
 end
 
----@param value any
+---@param value unknown
 ---@return number # 0 for nothing, which is what a handler that was never set is
 local function pushCallback(value)
 	if value == nil then
@@ -257,7 +274,12 @@ local function pushCallback(value)
 	end
 
 	callbackCount = callbackCount + 1
-	callbacks[callbackCount] = value
+
+	if type(value) == "function" then
+		handlers[callbackCount] = value
+	else
+		messages[callbackCount] = value
+	end
 
 	return callbackCount
 end
@@ -305,7 +327,9 @@ local function check(self)
 		return
 	end
 
-	error("This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for")
+	error(
+		"This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for"
+	)
 end
 
 --- Every repaint builds its tree again, so the frame starts empty: the elements are
@@ -315,20 +339,21 @@ function element.beginFrame()
 	count = 0
 
 	for index = 1, stringCount do
-			strings[index] = nil
-		end
+		strings[index] = nil
+	end
 
 	for index = 1, callbackCount do
-			callbacks[index] = nil
-		end
+		handlers[index] = nil
+		messages[index] = nil
+	end
 
 	for index = 1, runCount do
-			runs[index] = nil
-		end
+		runs[index] = nil
+	end
 
 	for index = 1, dataCount do
-			data[index] = nil
-		end
+		data[index] = nil
+	end
 
 	stringCount, callbackCount, runCount, dataCount = 0, 0, 0, 0
 end
@@ -372,6 +397,7 @@ function element.text(value)
 end
 
 ---@param value wonderland.IntoElement
+---@return wonderland.Element
 local function intoElement(value)
 	local kind = type(value)
 
@@ -418,7 +444,9 @@ local function link(parent, after, child)
 	if after == 0 then
 		parent.childFirst = child.index
 	else
-		pointers[after].nextSibling = child.index
+		local previous = pointers[after]
+		if previous == nil then error("the preceding child is missing") end
+		previous.nextSibling = child.index
 	end
 
 	parent.childLast = child.index
@@ -439,10 +467,11 @@ end
 ---@return number # The last child it added, which is what the next value follows
 local function addValue(parent, after, value)
 	if type(value) == "table" then
-		local list = value --[[@as wonderland.IntoElement[]]
+		---@type wonderland.IntoElement[]
+		local list = value
 
 		for at = 1, #list do
-			after = link(parent, after, intoElement(list[at] --[[@as wonderland.IntoElement]]))
+			after = link(parent, after, intoElement(list[at]))
 		end
 
 		return after
@@ -462,7 +491,9 @@ end
 ---@param self wonderland.Element
 function methods:style(value)
 	if self.frame ~= frame then
-		error("This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for")
+		error(
+			"This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for"
+		)
 	end
 	self.baseStyle = style.intern(value)
 
@@ -506,14 +537,16 @@ end
 
 --- Adds children, in the order they are given. A string becomes a text element, and a
 --- table of elements is taken apart, so a list built in a loop can be passed as one.
+---@param self wonderland.Element
 ---@param ... wonderland.IntoElement | wonderland.IntoElement[]
 ---@return wonderland.Element
----@param self wonderland.Element
 function methods:children(...)
 	-- The frame check is written out rather than called: every element of every frame goes through
 	-- this and `style`, and a call for a comparison is a call the interpreter makes per element.
 	if self.frame ~= frame then
-		error("This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for")
+		error(
+			"This element was made in an earlier frame: an element is built by the view function and used in the repaint it was built for"
+		)
 	end
 
 	-- The child the next one follows: kept on the element as children are added, so a box given
@@ -580,8 +613,12 @@ function methods:children(...)
 		after = addValue(self, after, seventh)
 		addValue(self, after, eighth)
 	else
+		local values = { ... }
+
 		for index = 1, given do
-			after = addValue(self, after, select(index, ...))
+			local value = values[index]
+			if value == nil then error("a child of the element is missing") end
+			after = addValue(self, after, value)
 		end
 	end
 
@@ -599,7 +636,7 @@ function methods:named(name)
 end
 
 --- Anything the element wants to carry: the message a click sends, a row's own data.
----@param value any
+---@param value unknown
 ---@return wonderland.Element
 ---@param self wonderland.Element
 function methods:data(value)
@@ -669,9 +706,9 @@ function methods:onPressEnd(cons)
 end
 
 ---@generic T
----@param cons fun(x: number, y: number, elementWidth: number, elementHeight: number): T
----@return wonderland.Element
----@param self wonderland.Element
+---@param cons fun(x: number, y: number, elementWidth: number, elementHeight: number, modifiers: winit.KeyModifiers?): T?
+---@return wonderland.Element<T>
+---@param self wonderland.Element<T>
 function methods:onMouseDown(cons)
 	check(self)
 	self.onmousedown = pushCallback(cons)
@@ -716,9 +753,10 @@ end
 ---
 --- A message given instead of a handler is the answer as it is, which is what a box with nothing to
 --- work out about it wants.
----@param cons wonderland.ScrollHandler
----@return wonderland.Element
----@param self wonderland.Element
+---@generic T
+---@param cons wonderland.ScrollHandler<T>
+---@return wonderland.Element<T>
+---@param self wonderland.Element<T>
 function methods:onScroll(cons)
 	check(self)
 	self.onscroll = pushCallback(cons)
@@ -733,9 +771,10 @@ end
 --- A press with this button is not a click: what answers a click is not told about it, and it does
 --- not move the keyboard either -- a menu is opened where the pointer is, and the field that had
 --- the caret keeps it.
----@param cons wonderland.ContextMenuHandler
----@return wonderland.Element
----@param self wonderland.Element
+---@generic T
+---@param cons wonderland.ContextMenuHandler<T> | table<string, T>
+---@return wonderland.Element<T>
+---@param self wonderland.Element<T>
 function methods:onContextMenu(cons)
 	check(self)
 	self.oncontextmenu = pushCallback(cons)
@@ -754,9 +793,10 @@ end
 --- A drop goes to the innermost box under the pointer that asked for one, and a window with no box
 --- for it is one the app hears about itself: see `App:event`, which is handed the event with its
 --- paths when no element claimed it.
----@param cons wonderland.DropHandler
----@return wonderland.Element
----@param self wonderland.Element
+---@generic T
+---@param cons wonderland.DropHandler<T>
+---@return wonderland.Element<T>
+---@param self wonderland.Element<T>
 function methods:onDrop(cons)
 	check(self)
 	self.ondrop = pushCallback(cons)
@@ -838,7 +878,7 @@ end
 ---@field maxLines number? # The most lines it holds: return does nothing at the end of them
 ---@field grow boolean? # Whether the box is as tall as what is typed into it, up to `maxLines`
 ---@field oninput fun(value: string): T
----@field onsubmit fun(value: string): T
+---@field onsubmit? fun(value: string): T
 
 --- Takes the keyboard, and sends what is typed. It is called `input` rather than `textInput`
 --- because a field of an element is read before a call is asked for, and it is the call an app
@@ -918,10 +958,10 @@ end
 --- What edges are called, as the numbers an element keeps them as.
 ---@type table<string, integer>
 local EDGES = {
-right = element.EDGE_RIGHT,
-left = element.EDGE_LEFT,
-top = element.EDGE_TOP,
-bottom = element.EDGE_BOTTOM,
+	right = element.EDGE_RIGHT,
+	left = element.EDGE_LEFT,
+	top = element.EDGE_TOP,
+	bottom = element.EDGE_BOTTOM
 }
 
 --- A box a press near one of its edges resizes: what is reported is how big the box has been asked
@@ -987,8 +1027,18 @@ element.sty = style.new
 -- The arrays themselves, so a pass over a screen reads a handle where it wants the value
 -- and pays no call for it. They are the same tables every frame: what changes is how far
 -- into them the frame has written.
-element.strings, element.callbacks, element.runs, element.data, element.pointers = strings, callbacks, runs, data,
-pointers
+---@type string[]
+element.strings = strings
+---@type wonderland.Element.Handler[]
+element.handlers = handlers
+---@type unknown[]
+element.messages = messages
+---@type wonderland.font.Run[]
+element.runs = runs
+---@type unknown[]
+element.data = data
+---@type wonderland.Element[]
+element.pointers = pointers
 
 --- A measured line, kept for this frame, and the handle an element holds of it. A run is
 --- interned by the font that measured it, so measuring the same line again is a lookup.
@@ -1021,15 +1071,13 @@ end
 ---@param self wonderland.Element
 ---@param on boolean
 function element.hovering(self, on)
-	self.flags = on and bit.bor(self.flags, element.HOVERED)
-	or bit.band(self.flags, bit.bnot(element.HOVERED))
+	self.flags = on and bit.bor(self.flags, element.HOVERED) or bit.band(self.flags, bit.bnot(element.HOVERED))
 end
 
 ---@param self wonderland.Element
 ---@param on boolean
 function element.pressing(self, on)
-	self.flags = on and bit.bor(self.flags, element.PRESSED)
-	or bit.band(self.flags, bit.bnot(element.PRESSED))
+	self.flags = on and bit.bor(self.flags, element.PRESSED) or bit.band(self.flags, bit.bnot(element.PRESSED))
 end
 
 --- The line an element draws, if it draws one.
@@ -1055,7 +1103,7 @@ end
 
 --- Whatever the app carries on an element.
 ---@param self wonderland.Element
----@return any
+---@return unknown
 function element.dataOf(self)
 	return self.userdata ~= 0 and data[self.userdata] or nil
 end

@@ -66,7 +66,7 @@ local function closestOf(faces, weight, wanted)
 	local best, bestDistance = nil, math.huge
 
 	for _, face in ipairs(faces) do
-		local distance = math.abs(face.weight - weight)
+		local distance = math.abs((face.weight or 400) - weight)
 
 		if face.italic == wanted and distance < bestDistance then
 			best, bestDistance = face, distance
@@ -140,6 +140,7 @@ local PREFERRED = {
 -- way a family is named rather than the way a language is. What the names are is a preference and
 -- not a requirement, and where none of them is on the machine the first family whose own name says
 -- the script is taken instead -- see `Registry:firstNamed`.
+---@type { lang: string, marker: string, families: string[] }[]
 local SCRIPTS = {
 	{ lang = "ar", marker = "arabic", families = { "Noto Naskh Arabic", "Noto Sans Arabic", "Amiri",
 		"Scheherazade New", "Geeza Pro", "Al Nile", "Baghdad", "Segoe UI", "Tahoma", "Arial",
@@ -344,7 +345,9 @@ function Registry:generic(kind, weight, isItalic)
 
 	if path ~= nil then return path, index end
 
-	local face = self:firstNamed(PREFERRED[kind], kind == "monospace" ? "mono" : kind, weight, isItalic)
+	local families = PREFERRED[kind]
+	if families == nil then return self:default() end
+	local face = self:firstNamed(families, kind == "monospace" ? "mono" : kind, weight, isItalic)
 
 	if face ~= nil then return face.path, face.index end
 
@@ -411,15 +414,6 @@ function Registry:script(script)
 	return path, index
 end
 
---- The files to try, in order, when drawing text: the family asked for, a sans with the ranges a latin
---- font has nothing for, an emoji font, the scripts, then the machine's default. A face that is not on
---- this machine is simply not in the list, and whether one draws a character is asked as a piece of a
---- line is drawn rather than here.
----
---- The scripts come after the emoji font -- a font of pictures holds many symbols and no letters -- and
---- before the default, which fontconfig answers a script with even where it has nothing of it.
----@param family string
----@return string[]
 -- A path that is already in the list is not added twice. The `seen` set is made for the one list
 -- rather than shared between them, and the call that keeps a path is a function of its own rather
 -- than a closure over the list: a closure made in `fallbacks` is an FNEW in the trace that resolves
@@ -434,6 +428,15 @@ local function keepFallback(paths, seen, path)
 	end
 end
 
+--- The files to try, in order, when drawing text: the family asked for, a sans with the ranges a latin
+--- font has nothing for, an emoji font, the scripts, then the machine's default. A face that is not on
+--- this machine is simply not in the list, and whether one draws a character is asked as a piece of a
+--- line is drawn rather than here.
+---
+--- The scripts come after the emoji font -- a font of pictures holds many symbols and no letters -- and
+--- before the default, which fontconfig answers a script with even where it has nothing of it.
+---@param family string
+---@return string[]
 function Registry:fallbacks(family)
 	local paths, seen = {}, {}
 

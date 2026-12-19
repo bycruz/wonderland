@@ -82,7 +82,6 @@ style.AUTO = 3
 -- hover or active style -- only changes the fields it names; everything else is what the style
 -- it stood in for says. Without this a hover style would have to say everything again, size and
 -- padding included, and one that only named a background would take the whole screen.
----@type table<string, integer>
 local P = {
 	width = 1 << 0,
 	height = 1 << 1,
@@ -122,7 +121,7 @@ local PAINT = 1 << 21
 --- One style, as the arena holds it: the fields the layout reads. The language server
 --- cannot see an ffi.cdef, so they are spelled out here, which is the only way to get
 --- them checked.
----@class wonderland.StyleSlot: ffi.cdata*
+---@class wonderland.StyleSlot: wl_style
 ---@field wantWidth number
 ---@field wantHeight number
 ---@field bgR number
@@ -192,17 +191,29 @@ local PAINT = 1 << 21
 ---@field visible number
 ---@field paint number
 
----@alias wonderland.Color { r: number, g: number, b: number, a: number }
+---@class wonderland.Color
+---@field r number
+---@field g number
+---@field b number
+---@field a number
 
 --- A size as an element writes it: a plain number of pixels is taken as absolute.
----@alias ScaleUnitInput number | { abs: number } | { rel: number } | "auto"
+---@class wonderland.ScaleUnit.Abs
+---@field abs number
+---@class wonderland.ScaleUnit.Rel
+---@field rel number
+---@alias ScaleUnitInput number | wonderland.ScaleUnit.Abs | wonderland.ScaleUnit.Rel | "auto"
 ---@alias Direction "row" | "column"
 ---@alias Alignment "start" | "center" | "end"
 ---@alias Justify "start" | "center" | "end" | "space-between" | "space-around"
 ---@alias Visibility "visible" | "none"
 --- The part of a texture a box is drawn with, from its top left corner to its bottom right one:
 --- the whole of it unless something -- a glyph in an atlas, a frame of a gif -- is less than that.
----@alias wonderland.UV { u0: number, v0: number, u1: number, v1: number }
+---@class wonderland.UV
+---@field u0 number
+---@field v0 number
+---@field u1 number
+---@field v1 number
 --- A shadow drawn behind a box: offset from it, blurred by how far its edge fades, in pixels.
 ---@class wonderland.Shadow
 ---@field x number
@@ -210,11 +221,26 @@ local PAINT = 1 << 21
 ---@field blur number
 ---@field color wonderland.Color
 
----@alias Padding { top: number?, bottom: number?, left: number?, right: number? }
----@alias Margin { top: number?, bottom: number?, left: number?, right: number? }
+---@class wonderland.Padding
+---@field top number?
+---@field bottom number?
+---@field left number?
+---@field right number?
+---@class wonderland.Margin
+---@field top number?
+---@field bottom number?
+---@field left number?
+---@field right number?
 ---@alias BorderStyle "solid" | "dashed" | "dotted" | "none"
----@alias Border { width: number?, style: BorderStyle?, color: wonderland.Color? }
----@alias Borders { top: Border?, bottom: Border?, left: Border?, right: Border? }
+---@class wonderland.Border
+---@field width number?
+---@field style BorderStyle?
+---@field color wonderland.Color?
+---@class wonderland.Borders
+---@field top wonderland.Border?
+---@field bottom wonderland.Border?
+---@field left wonderland.Border?
+---@field right wonderland.Border?
 
 --- How an element is laid out, as the layout reads it. Every field is optional: the
 --- element says what it wants and the solver fills in the rest.
@@ -225,9 +251,9 @@ local PAINT = 1 << 21
 ---@field direction Direction?
 ---@field align Alignment?
 ---@field justify Justify?
----@field padding Padding?
----@field margin Margin?
----@field border Borders?
+---@field padding wonderland.Padding?
+---@field margin wonderland.Margin?
+---@field border wonderland.Borders?
 ---@field zIndex number?
 ---@field visibility Visibility?
 ---@field top number?
@@ -257,45 +283,17 @@ local PAINT = 1 << 21
 --- One table carries both, and that is what an element holds.
 ---@class wonderland.Style: wonderland.VisualStyle, wonderland.LayoutStyle
 
---- What the calls are made on, and what it fills in. The calls are declared here as
---- fields because that is the only way a language server sees them: they are not on the
---- style itself, which is what keeps a style readable by field.
----@class wonderland.StyleBuilder
+--- One style being built: the instance a call chain fills in. The methods it calls live on
+--- its metatable, the builder's method table, and are not fields of the style itself.
+---@class wonderland.StyleBuilder: wonderland.StyleBuilder.Methods
 ---@field values wonderland.Style
 ---@field version number # Bumped by every call that fills a field in
 ---@field slot number # What this style interned to, and
 ---@field slotVersion number # the version it was interned at
----@field w fun(self: wonderland.StyleBuilder, value: ScaleUnitInput): wonderland.StyleBuilder
----@field h fun(self: wonderland.StyleBuilder, value: ScaleUnitInput): wonderland.StyleBuilder
----@field wrel fun(self: wonderland.StyleBuilder, fraction: number): wonderland.StyleBuilder
----@field hrel fun(self: wonderland.StyleBuilder, fraction: number): wonderland.StyleBuilder
----@field size fun(self: wonderland.StyleBuilder, width: ScaleUnitInput, height: ScaleUnitInput): wonderland.StyleBuilder
----@field fill fun(self: wonderland.StyleBuilder): wonderland.StyleBuilder
----@field flex fun(self: wonderland.StyleBuilder, value: Direction): wonderland.StyleBuilder
----@field row fun(self: wonderland.StyleBuilder): wonderland.StyleBuilder
----@field column fun(self: wonderland.StyleBuilder): wonderland.StyleBuilder
----@field gap fun(self: wonderland.StyleBuilder, value: number): wonderland.StyleBuilder
----@field align fun(self: wonderland.StyleBuilder, value: Alignment): wonderland.StyleBuilder
----@field justify fun(self: wonderland.StyleBuilder, value: Justify): wonderland.StyleBuilder
----@field pad fun(self: wonderland.StyleBuilder, all: number, second: number?, third: number?, fourth: number?): wonderland.StyleBuilder
----@field margin fun(self: wonderland.StyleBuilder, all: number, second: number?, third: number?, fourth: number?): wonderland.StyleBuilder
----@field border fun(self: wonderland.StyleBuilder, width: number, color: string | wonderland.Color): wonderland.StyleBuilder
----@field z fun(self: wonderland.StyleBuilder, value: number): wonderland.StyleBuilder
----@field hidden fun(self: wonderland.StyleBuilder): wonderland.StyleBuilder
----@field offset fun(self: wonderland.StyleBuilder, x: number, y: number): wonderland.StyleBuilder
----@field bg fun(self: wonderland.StyleBuilder, color: string | wonderland.Color): wonderland.StyleBuilder
----@field fg fun(self: wonderland.StyleBuilder, color: string | wonderland.Color): wonderland.StyleBuilder
----@field font fun(self: wonderland.StyleBuilder, name: string | Font, opts: { weight: number | string?, italic: boolean? }?): wonderland.StyleBuilder
----@field weight fun(self: wonderland.StyleBuilder, value: number | string?): wonderland.StyleBuilder
----@field italic fun(self: wonderland.StyleBuilder, value: boolean?): wonderland.StyleBuilder
----@field text fun(self: wonderland.StyleBuilder, value: string | number): wonderland.StyleBuilder
----@field ellipsis fun(self: wonderland.StyleBuilder): wonderland.StyleBuilder
----@field image fun(self: wonderland.StyleBuilder, texture: Texture, uv: wonderland.UV?): wonderland.StyleBuilder
----@field bright fun(self: wonderland.StyleBuilder, value: number): wonderland.StyleBuilder
----@field radius fun(self: wonderland.StyleBuilder, value: number): wonderland.StyleBuilder
----@field blur fun(self: wonderland.StyleBuilder, value: number | string?): wonderland.StyleBuilder
----@field shadow fun(self: wonderland.StyleBuilder, x: number, y: number, blur: number, color: string | wonderland.Color?): wonderland.StyleBuilder
----@field bar fun(self: wonderland.StyleBuilder, width: number, least: number, color: string | wonderland.Color): wonderland.StyleBuilder
+
+--- The methods the style builder's instances use as their metatable.
+---@class wonderland.StyleBuilder.Methods
+---@field __index wonderland.StyleBuilder.Methods
 local methods = {}
 methods.__index = methods
 
@@ -361,7 +359,7 @@ end
 ---@param second number?
 ---@param third number?
 ---@param fourth number?
----@return Padding
+---@return wonderland.Padding
 local function toSides(all, second, third, fourth)
 	if second == nil then
 		return { top = all, bottom = all, left = all, right = all }
@@ -430,8 +428,8 @@ function style.new()
 end
 
 ---@param value ScaleUnitInput
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:w(value)
 	self.values.width = value
 	self.version = self.version + 1
@@ -439,8 +437,8 @@ function methods:w(value)
 end
 
 ---@param value ScaleUnitInput
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:h(value)
 	self.values.height = value
 	self.version = self.version + 1
@@ -449,8 +447,8 @@ end
 
 --- A share of the space the parent has, rather than pixels.
 ---@param fraction number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:wrel(fraction)
 	self.values.width = { rel = fraction }
 	self.version = self.version + 1
@@ -458,8 +456,8 @@ function methods:wrel(fraction)
 end
 
 ---@param fraction number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:hrel(fraction)
 	self.values.height = { rel = fraction }
 	self.version = self.version + 1
@@ -468,8 +466,8 @@ end
 
 ---@param width ScaleUnitInput
 ---@param height ScaleUnitInput
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:size(width, height)
 	self.values.width = width
 	self.values.height = height
@@ -478,8 +476,8 @@ function methods:size(width, height)
 end
 
 --- Take all of the space there is, which is the usual thing for a screen.
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:fill()
 	self.values.width = { rel = 1.0 }
 	self.values.height = { rel = 1.0 }
@@ -488,24 +486,24 @@ function methods:fill()
 end
 
 ---@param value Direction
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:flex(value)
 	self.values.direction = value
 	self.version = self.version + 1
 	return self
 end
 
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:row()
 	self.values.direction = "row"
 	self.version = self.version + 1
 	return self
 end
 
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:column()
 	self.values.direction = "column"
 	self.version = self.version + 1
@@ -513,8 +511,8 @@ function methods:column()
 end
 
 ---@param value number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:gap(value)
 	self.values.gap = value
 	self.version = self.version + 1
@@ -523,8 +521,8 @@ end
 
 --- Across the axis the children are laid out on.
 ---@param value Alignment
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:align(value)
 	self.values.align = value
 	self.version = self.version + 1
@@ -533,8 +531,8 @@ end
 
 --- Along the axis the children are laid out on.
 ---@param value Justify
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:justify(value)
 	self.values.justify = value
 	self.version = self.version + 1
@@ -546,8 +544,8 @@ end
 ---@param second number?
 ---@param third number?
 ---@param fourth number?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:pad(all, second, third, fourth)
 	self.values.padding = toSides(all, second, third, fourth)
 	self.version = self.version + 1
@@ -558,8 +556,8 @@ end
 ---@param second number?
 ---@param third number?
 ---@param fourth number?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:margin(all, second, third, fourth)
 	self.values.margin = toSides(all, second, third, fourth)
 	self.version = self.version + 1
@@ -570,8 +568,8 @@ end
 --- screen that wants one side of one box to differ.
 ---@param width number
 ---@param color string | wonderland.Color
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:border(width, color)
 	local line = { width = width, style = "solid", color = toColor(color) }
 
@@ -581,8 +579,8 @@ function methods:border(width, color)
 end
 
 ---@param value number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:z(value)
 	self.values.zIndex = value
 	self.version = self.version + 1
@@ -590,8 +588,8 @@ function methods:z(value)
 end
 
 --- Laid out, but not drawn.
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:hidden()
 	self.values.visibility = "none"
 	self.version = self.version + 1
@@ -602,8 +600,8 @@ end
 --- room in it.
 ---@param x number
 ---@param y number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:offset(x, y)
 	self.values.position = "relative"
 	self.values.left = x
@@ -613,8 +611,8 @@ function methods:offset(x, y)
 end
 
 ---@param color string | wonderland.Color
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:bg(color)
 	self.values.bg = toColor(color)
 	self.version = self.version + 1
@@ -622,8 +620,8 @@ function methods:bg(color)
 end
 
 ---@param color string | wonderland.Color
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:fg(color)
 	self.values.fg = toColor(color)
 	self.version = self.version + 1
@@ -635,8 +633,8 @@ end
 --- the colours it already has, glowing or pressed -- rather than a second set of them that has to
 --- be kept in step with the first.
 ---@param value number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:bright(value)
 	self.values.bright = value
 	self.version = self.version + 1
@@ -648,8 +646,8 @@ end
 --- down its short side. The corners are cut in the shader rather than drawn as their own
 --- geometry, so a round box is one quad and its edge is as smooth as the rest of the screen.
 ---@param value number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:radius(value)
 	self.values.radius = value
 	self.version = self.version + 1
@@ -678,8 +676,8 @@ end
 --- is every letter of it spread on its own: the text of one goes soft and faint, which is what a
 --- large blur leaves of text in a stylesheet too, but it does not run into the letters beside it.
 ---@param value number | string?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:blur(value)
 	self.values.blur = toBlur(value)
 	self.version = self.version + 1
@@ -694,8 +692,8 @@ end
 ---@param y number
 ---@param blur number
 ---@param color string | wonderland.Color?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:shadow(x, y, blur, color)
 	self.values.shadow = { x = x, y = y, blur = blur, color = toColor(color or "#00000066") }
 	self.version = self.version + 1
@@ -710,8 +708,8 @@ end
 ---@param width number
 ---@param least number # The least height a thumb of it is, in pixels
 ---@param color string | wonderland.Color
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:bar(width, least, color)
 	self.values.bar = { width = width, least = least, color = toColor(color) }
 	self.version = self.version + 1
@@ -781,8 +779,8 @@ end
 --- family: a line made bold in the family it was already in is the common case.
 ---@param name string | Font
 ---@param opts { weight: number | string?, italic: boolean? }?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:font(name, opts)
 	if type(name) == "number" then
 		self.values.font = name
@@ -818,8 +816,8 @@ end
 --- be told apart in one argument. What it changes is the weight alone, which is inherited like the
 --- family and the size: naming it makes a line heavier without saying which family it is in.
 ---@param value number | string?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:weight(value)
 	self.values.fontWeight = toWeight(value)
 	self.version = self.version + 1
@@ -831,8 +829,8 @@ end
 --- upright, since a slant is a face rather than something done to one. `:italic(false)` is how an
 --- element inside a slanted one is set upright again.
 ---@param value boolean?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:italic(value)
 	self.values.fontItalic = value ?? true
 	self.version = self.version + 1
@@ -845,8 +843,8 @@ end
 ---   sty():text("lg")
 ---   sty():text(22)
 ---@param value string | number
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:text(value)
 	local size = value
 
@@ -865,8 +863,8 @@ end
 ---
 --- What it is cut to is the width the box came out, so it is the layout's answer rather than the
 --- style's -- see `wonderland.plugin.Layout`, which measures the line again for a box it fills.
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:ellipsis()
 	self.values.ellipsis = true
 	self.version = self.version + 1
@@ -881,8 +879,8 @@ end
 --- hood: see `wonderland.plugin.Render:target` and `wonderland.plugin.Render:texture`.
 ---@param texture Texture|wonderland.Surface
 ---@param uv wonderland.UV?
----@return wonderland.StyleBuilder
----@param self wonderland.StyleBuilder
+---@param self Self
+---@return Self
 function methods:image(texture, uv)
 	local imageId = texture --[[@as Texture]]
 	if type(texture) == "table" then
@@ -898,8 +896,9 @@ function methods:image(texture, uv)
 end
 
 -- So that a style can say what it is in a debugger.
----@param self wonderland.StyleBuilder
+---@param self wonderland.StyleBuilder.Methods
 methods.__tostring = function(self)
+	---@cast self wonderland.StyleBuilder
 	local values = self.values
 
 	return string.format("<style %sx%s>", tostring(values.width or "auto"), tostring(values.height or "auto"))
@@ -977,7 +976,7 @@ local scratchBytes = ffi.cast("const uint8_t *", scratch)
 --- A hash of the bytes of one style, so interning costs one pass over it and no allocation: a
 --- Lua string key would be one more thing to throw away every repaint. It is written as
 --- shifts and adds because a 32 bit multiply is not exact in a double.
----@param bytes ffi.cdata* # const uint8_t *, one style
+---@param bytes ffi.ptr<ffi.uint8_t> # One style
 local function hashBytes(bytes)
 	local hash = 2166136261
 
@@ -1025,6 +1024,7 @@ end
 local function fill(fields)
 	ffi.fill(scratch, SIZE)
 
+	---@type number
 	local flags = 0
 
 	local width = fields.width
@@ -1407,6 +1407,7 @@ function style.intern(value)
 	if getmetatable(value) == methods then
 		-- A style written once and handed to every repaint is interned once: the builder
 		-- knows what it last interned, and every call that fills a field in says so.
+		---@cast value wonderland.StyleBuilder
 		local builder = value
 		if builder.slotVersion == builder.version then
 			return builder.slot

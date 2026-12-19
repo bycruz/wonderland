@@ -43,10 +43,16 @@ local WINDOW_CREATED = { type = "windowCreated" }
 --- Something that adds itself to an app. It is handed the app when it is added, and asked for
 --- a message on every event, in the order the plugins were added: the first one to return a
 --- message is the one update hears from.
----@class wonderland.Plugin
+---@class wonderland.Plugin<Message = unknown>
 ---@field name string? # For an app that wants to find it again
----@field build (fun(self: wonderland.Plugin, app: wonderland.App): any?)? # Called when it is added
----@field event (fun(self: wonderland.Plugin, event: winit.Event, handler: winit.EventManager): any?)?
+---@field build (fun(self: wonderland.Plugin<Message>, app: wonderland.App<Message>): unknown?)? # Called when it is added
+---@field event (fun(self: wonderland.Plugin<Message>, event: wonderland.Event, handler: winit.EventManager): Message?)?
+
+--- The assets a view is handed. A view loads images, gifs and streams through these.
+---@interface wonderland.App.Assets
+---@field image fun(self: wonderland.App.Assets, path: string): wonderland.Asset?
+---@field gif fun(self: wonderland.App.Assets, path: string): wonderland.Stream
+---@field stream fun(self: wonderland.App.Assets, opts: { width: number?, height: number?, layers: number?, delay: number?, source: wonderland.FrameSource? }): wonderland.Stream
 
 --- An application. What an app keeps on itself is declared as a class that extends this one,
 --- and the app is then a value of that class, so `self` is typed in every method:
@@ -60,38 +66,46 @@ local WINDOW_CREATED = { type = "windowCreated" }
 --- An app's own fields are the app's own typing, and each `wonderland.app()` call is its own
 --- app, so two apps keep two of everything. The four calls an app may define are fields here
 --- rather than methods, so defining one is a definition of something the shell looks for.
----@class wonderland.App
+---@class wonderland.App<Message = unknown>
 ---@field title string
 ---@field font string? # A family name, or a ttf to draw text with: this machine's own sans otherwise
 ---@field pixelHeight number # How tall the default font is drawn, in pixels
 ---@field characters string # What the default font is baked for, before anything else is packed
 ---@field assets wonderland.Assets? # Pictures, decoded once and uploaded: see `wonderland.Assets`
 ---@field clipboard winit.Clipboard? # What the system's clipboard holds, where the platform has one
----@field plugins wonderland.Plugin[] # In the order they were added
+---@field plugins wonderland.Plugin<Message>[] # In the order they were added
 ---@field pendingTicks { fn: wonderland.Tick, window: wonderland.RenderWindow?, cancelled: boolean? }[] # Registered before a screen was
 ---@field onTick fun(self: wonderland.App, fn: wonderland.Tick, window: wonderland.RenderWindow?): wonderland.plugin.UI.Ticker
 ---@field every fun(self: wonderland.App, seconds: number, fn: wonderland.Tick): wonderland.plugin.UI.Ticker
 ---@field present fun(self: wonderland.App, window: wonderland.RenderWindow)
----@field init (fun(self: wonderland.App): any?)? # Once the shell has filled the app in
----@field view fun(self: wonderland.App, window: wonderland.RenderWindow, assets: wonderland.Assets): wonderland.Element # What the screen looks like
----@field update (fun(self: wonderland.App, message: any, window: winit.Window): wonderland.Task?)? # What a message does
----@field event (fun(self: wonderland.App, event: winit.Event, handler: winit.EventManager): any?)? # Events no plugin claimed
+---@field init (fun(self: wonderland.App<Message>): unknown?)? # Once the shell has filled the app in
+---@field view fun(self: wonderland.App<Message>, window: wonderland.RenderWindow, assets: wonderland.App.Assets): wonderland.Element<Message> # What the screen looks like
+---@field update (fun(self: wonderland.App<Message>, message: Message, window: winit.Window?): wonderland.Task?)? # What a message does
+---@field event (fun(self: wonderland.App<Message>, event: winit.Event, handler: winit.EventManager): Message?)? # Events no plugin claimed
 ---@field installed boolean
 -- The plugins the shell installed, kept as typed fields rather than looked up by name. They
 -- are the shell's own: an app that wants one asks for it with `getPlugin`.
----@field getPlugin fun(self: wonderland.App, name: string): wonderland.Plugin?
----@field windowPlugin wonderland.plugin.Window?
----@field renderPlugin wonderland.plugin.Render?
----@field textPlugin wonderland.plugin.Text?
----@field layoutPlugin wonderland.plugin.Layout?
----@field uiPlugin wonderland.plugin.UI?
+---@field windowPlugin wonderland.plugin.Window<Message>?
+---@field renderPlugin wonderland.plugin.Render<Message>?
+---@field textPlugin wonderland.plugin.Text<Message>?
+---@field layoutPlugin wonderland.plugin.Layout<Message>?
+---@field uiPlugin wonderland.plugin.UI<Message>?
 local App = {}
 App.__index = App
 
+--- The plugins the shell installs, by the names an app asks for them by.
+---@class wonderland.App.Plugins<Message = unknown>
+---@field window wonderland.plugin.Window<Message>
+---@field render wonderland.plugin.Render<Message>
+---@field text wonderland.plugin.Text<Message>
+---@field layout wonderland.plugin.Layout<Message>
+---@field ui wonderland.plugin.UI<Message>
+
 --- An app with the plugins a screen needs, which are installed when it is run: what they are
 --- is not something an app has to think about.
+---@generic Message = unknown
 ---@param title string?
----@return wonderland.App
+---@return wonderland.App<Message>
 function app.new(title)
 	return setmetatable({
 		title = title or "Wonderland",
@@ -107,9 +121,10 @@ end
 
 --- Adds a plugin, after everything already in the app: it is the app's own, so it is asked
 --- for a message after the ones the shell installed.
----@param plugin wonderland.Plugin
----@return wonderland.App
----@param self wonderland.App
+---@generic Message
+---@param plugin wonderland.Plugin<Message>
+---@return wonderland.App<Message>
+---@param self wonderland.App<Message>
 function App:plugin(plugin)
 	self.plugins[#self.plugins + 1] = plugin
 
@@ -120,9 +135,15 @@ function App:plugin(plugin)
 	return self
 end
 
+---@generic Message = unknown
+---@overload fun(self: wonderland.App<Message>, name: "layout"): wonderland.plugin.Layout<Message>?
+---@overload fun(self: wonderland.App<Message>, name: "render"): wonderland.plugin.Render<Message>?
+---@overload fun(self: wonderland.App<Message>, name: "text"): wonderland.plugin.Text<Message>?
+---@overload fun(self: wonderland.App<Message>, name: "ui"): wonderland.plugin.UI<Message>?
+---@overload fun(self: wonderland.App<Message>, name: "window"): wonderland.plugin.Window<Message>?
 ---@param name string
----@return wonderland.Plugin?
----@param self wonderland.App
+---@return wonderland.Plugin<Message>?
+---@param self wonderland.App<Message>
 function App:getPlugin(name)
 	for _, plugin in ipairs(self.plugins) do
 		if plugin.name == name then
@@ -216,17 +237,18 @@ end
 -- The screen, as the plugins it is made of. Each is handed the one before it, because the
 -- window owns the gpu instance, the renderer owns the device, text is measured into that, the
 -- layout needs the text, and the ui is the layout's quads in the renderer.
----@param self wonderland.App
+---@generic Message
+---@param self wonderland.App<Message>
 local function screenPlugins(self)
 	-- The view is handed the assets rather than reaching for them, because it is called again by
 	-- the layout and the field is only filled in when a window is made: see `App:created`.
-	local windowPlugin = WindowPlugin.new(WINDOW_CREATED)
+	local windowPlugin = WindowPlugin.new(WINDOW_CREATED --[[@as Message]])
 	local renderPlugin = RenderPlugin.new(windowPlugin)
 	local textPlugin = TextPlugin.new(renderPlugin)
 	---@param w wonderland.RenderWindow
 	local function view(w)
-		local draw = assert(self.view) --[[@as fun(app: wonderland.App, window: wonderland.RenderWindow, assets: wonderland.Assets): wonderland.Element]]
-		local assets = self.assets --[[@as wonderland.Assets]]
+		local draw = assert(self.view)
+		local assets = assert(self.assets)
 		return draw(self, w, assets)
 	end
 
@@ -244,9 +266,10 @@ end
 --- Everything a screen needs, before the event loop starts: the plugins, and then the app's
 --- own `init`, once the shell has filled its fields in. `run` does this; it is here for an app
 --- that wants the plugins and no loop, and for a test.
----@param ... wonderland.Plugin? # The plugins to run: none of them names the defaults, nil names none
----@return wonderland.App
----@param self wonderland.App
+---@generic Message
+---@param ... wonderland.Plugin<Message>? # The plugins to run: none of them names the defaults, nil names none
+---@return wonderland.App<Message>
+---@param self wonderland.App<Message>
 function App:setup(...)
 	if self.installed then
 		return self
@@ -296,7 +319,7 @@ end
 --- and it is an argument rather than a field an app reads because the first screen is built
 --- before the app is handed one.
 ---@param _window wonderland.RenderWindow
----@param _assets wonderland.Assets
+---@param _assets wonderland.App.Assets
 ---@return wonderland.Element
 ---@param self wonderland.App
 function App:view(_window, _assets)
@@ -345,10 +368,11 @@ end
 --- The shell does nothing with an event itself: a window being drawn is the ui plugin's, and one
 --- that changed size is the ui plugin's too, so this is a walk down the plugins and then, for
 --- whatever none of them claimed, the app.
+---@generic Message
 ---@param event winit.Event
 ---@param handler winit.EventManager
----@return unknown?
----@param self wonderland.App
+---@return Message?
+---@param self wonderland.App<Message>
 function App:dispatch(event, handler)
 	local setMode = handler.setMode --[[@as fun(self: winit.EventManager, mode: winit.EventLoopMode)]]
 	setMode(handler, "wait")
@@ -357,7 +381,9 @@ function App:dispatch(event, handler)
 		if plugin.event then
 			local message = plugin:event(event, handler)
 
-			if message then return message end
+			if message ~= nil then
+				return message
+			end
 		end
 	end
 
@@ -372,18 +398,19 @@ end
 --- what the events asked for into the frames that come out of it. A screen that comes out the
 --- same as the one before it is not uploaded, so a frame that changed nothing costs the layout
 --- and no more.
----@param message any
----@param window winit.Window
+---@generic Message
+---@param message Message
 ---@return wonderland.Task?
----@param self wonderland.App
+---@param self wonderland.App<Message>
+---@param window winit.Window?
 function App:handle(message, window)
-	if type(message) == "table" and message.type == "windowCreated" then
+	if type(message) == "table" and message.type == "windowCreated" and window ~= nil then
 		self:created(window)
 	end
 
 	local task = self.update and self:update(message, window)
 
-	if self.uiPlugin then
+	if self.uiPlugin and window ~= nil then
 		self.uiPlugin:requestRedraw(window)
 	end
 
@@ -438,9 +465,10 @@ function app.run(self)
 	eventLoop:run(function(event, handler)
 		---@cast event winit.Event
 		---@cast handler winit.EventManager
-		---@type winit.Window
-		local eventWindow = event.window
-		---@cast eventWindow winit.Window
+		local eventWindow = nil
+		if event.name ~= "aboutToWait" and event.name ~= "mouseMotion" then
+			eventWindow = event.window
+		end
 		-- A frame is a screen, and a screen is built once for it: what an event does is what the
 		-- app does with the message it came to, and what it leaves behind is the frame the loop
 		-- draws next. See `App:handle`, which is where that frame is asked for.
@@ -449,12 +477,12 @@ function app.run(self)
 		-- A window that is not on screen is not drawn, and so what its events left behind is not a
 		-- burst to keep up with: taking what is already queued would be the loop spinning while
 		-- nothing is shown. See the wait below, which such a window does not cut short either.
-		if message and event.window and eventWindow.visible ~= false then
+		if message and eventWindow and eventWindow.visible ~= false then
 			flowed = true
 		end
 
-		if message then
-			local task = (self.handle --[[@as fun(self: wonderland.App, message: any, window: winit.Window): wonderland.Task?]])(self, message, eventWindow)
+		if message and not (type(message) == "table" and message.type == "_inputRefresh") then
+			local task = self.handle and self.handle(self, message, eventWindow)
 
 			if task then
 				if task.type == "createWindow" then
@@ -462,11 +490,11 @@ function app.run(self)
 					---@cast w wonderland.Window
 					if task.kind then w.kind = task.kind end
 					eventLoop:register(w)
-				elseif task.type == "closeWindow" and event.window then
-					hiddenWindows[event.window] = nil
+				elseif task.type == "closeWindow" and eventWindow ~= nil then
+					hiddenWindows[eventWindow] = nil
 
 					local closeWindow = handler.close --[[@as fun(self: winit.EventManager, window: winit.Window)]]
-					closeWindow(handler, event.window)
+					closeWindow(handler, eventWindow)
 				end
 			end
 		end
@@ -509,8 +537,9 @@ function app.run(self)
 					local repeated = self.uiPlugin:tick(window, handler)
 
 					if repeated then
-						local handle = self.handle --[[@as fun(self: wonderland.App, message: any, window: winit.Window): wonderland.Task?]]
-						handle(self, repeated, window)
+						if self.handle then
+							self.handle(self, repeated, window)
+						end
 					end
 				end
 

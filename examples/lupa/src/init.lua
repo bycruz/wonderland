@@ -23,7 +23,12 @@ local function bar(value)
 	return div():style(sty():h(12):wrel(value):bg("#3f6fe0"):radius(6))
 end
 
----@class LupaApp: wonderland.App
+---@alias LupaApp.Message
+--- | "shadows"
+--- | { type: "spin", value: number }
+--- | { type: "glow", value: number }
+
+---@class LupaApp: wonderland.App<LupaApp.Message>
 ---@field scene Scene?
 ---@field spin number
 ---@field glow number
@@ -57,14 +62,16 @@ function App:view()
 	-- A texture belongs to the renderer a window brought, so the scene is made on the first frame
 	-- rather than in `init`: what it is handed is this screen's device.
 	if not self.scene then
-		local render = self:getPlugin("render")
+		local render = assert(self.renderPlugin)
 
 		self.scene = Scene.new(render, 760, 440)
 	end
 
-	local shadows = self.shadows and { shadows = true } or nil
+	local lights = assert(self.scene.light.lights)
 
-	self.scene.light.lights[1].shadows = shadows
+	local keyLight = lights[1]
+	if keyLight == nil then error("the scene has no key light") end
+	keyLight.shadows = self.shadows
 
 	-- The scene is a picture like any other, which is what makes it an element of this screen: the
 	-- box, the corners and the shadow behind it are the screen's.
@@ -101,6 +108,8 @@ function App:view()
 		})
 end
 
+---@param self LupaApp
+---@param message LupaApp.Message
 function App:update(message)
 	if message == "shadows" then
 		self.shadows = not self.shadows

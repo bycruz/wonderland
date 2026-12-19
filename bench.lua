@@ -39,10 +39,10 @@ end
 
 assert(fontPath, "no font found: add one to FONT_PATHS in this file")
 
-local ROWS = tonumber(os.getenv("ROWS") or "0")
-local ROUNDS = tonumber(os.getenv("ROUNDS") or "200")
+local ROWS = assert(tonumber(os.getenv("ROWS") or "0"))
+local ROUNDS = assert(tonumber(os.getenv("ROUNDS") or "200"))
 local WARMUP = tonumber(os.getenv("WARMUP") or "50")
-local BATCHES = tonumber(os.getenv("BATCHES") or "8")
+local BATCHES = assert(tonumber(os.getenv("BATCHES") or "8"))
 
 -- A style is written once and shared, and a row's text inherits it, which is the shape
 -- the pipeline is meant to be measured in.

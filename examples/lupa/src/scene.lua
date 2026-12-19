@@ -15,7 +15,7 @@ local Draw = require("lupa.draw")
 ---@field glow number # How strong the warm light beside it is, 0 to 1
 ---@field phase number # How far the scene has turned, in radians
 ---@field draw lupa.Draw
----@field light { ambient: number[], lights: { dir?: { x: number, y: number, z: number }, pos?: { x: number, y: number, z: number }, radius?: number, color: number[], shadows?: boolean }[] }
+---@field light lupa.draw.Lighting
 local Scene = {}
 Scene.__index = Scene
 
@@ -27,7 +27,7 @@ local STEPS = 6
 ---@param height number
 ---@return Scene
 function Scene.new(render, width, height)
-	local this = setmetatable({ spin = 0.25, glow = 0.7, phase = 0, light = nil }, Scene)
+	local this = setmetatable({ spin = 0.25, glow = 0.7, phase = 0 }, Scene)
 
 	-- The texture comes first, because the callback a frame is drawn in is recorded with it: what
 	-- that callback draws is this scene, which is why it is made before the draw that can draw it.
@@ -81,8 +81,12 @@ function Scene:render()
 		fov = math.pi / 3.4,
 	})
 
-	self.light.lights[2].color = { 1, 0.60, 0.28 * (0.4 + self.glow) }
-	self.light.lights[2].radius = 10 + self.glow * 14
+	local lights = assert(self.light.lights)
+
+	local warm = lights[2]
+	if warm == nil then error("the scene has no warm light") end
+	warm.color = { 1, 0.60, 0.28 * (0.4 + self.glow) }
+	warm.radius = 10 + self.glow * 14
 	draw:setLighting(self.light)
 
 	-- The floor, which is what the shadows and the warm light are read against: without it a scene

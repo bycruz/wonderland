@@ -5,6 +5,20 @@ local wonderland = require("wonderland")
 local UI = require("wonderland.plugin.ui")
 local time = require("wonderland.time")
 
+--- A typed context with no screen yet: the least a ticking screen is asked with.
+---@param window wonderland.RenderWindow
+---@return wonderland.plugin.Layout.Context
+local function aContext(window)
+	return {
+		window = window,
+		focusedName = nil,
+		cursorPos = 0,
+		hoverElements = {},
+		lastPressX = 0,
+		lastPressY = 0,
+	}
+end
+
 test.it("answers seconds that do not go backwards", function()
 	local first = time.now()
 	local second = time.now()
@@ -31,40 +45,57 @@ end)
 
 -- The tick is what a screen with no event behind it does, so what it is given here is the least it
 -- can be asked with: a context for a window, which is what says it is a screen at all.
+---@return wonderland.plugin.UI, wonderland.RenderWindow, wonderland.plugin.TickHost, { waited: number? }
 local function aTickingScreen()
-	local window = {}
-
-	---@cast window wonderland.RenderWindow
-	local contexts = { [window] = { window = window } }
-	---@type any
+	local window = { width = 0, height = 0 }
+	-- A partial screen: the ui's tick reads a context and its clock, and nothing else.
+	---@type wonderland.plugin.UI.Layout<unknown>
 	local layoutPlugin = {
-		contexts = contexts,
+		contexts = {},
+		keyRepeatDelay = 0,
 		keyRepeatInterval = 0,
-		getCaret = function()
+		refreshView = function(_, _) end,
+		getCaret = function(_, _)
 			return nil
 		end,
+		setCaret = function(_, _, _, _, _, _) end,
+		key = function(_, _, _, _, _)
+			return nil
+		end,
+		register = function(self, w)
+			self.contexts[w] = aContext(w)
+		end,
 	}
-	---@type any
-	local renderPlugin = {}
-	---@cast renderPlugin wonderland.plugin.Render
-	---@cast layoutPlugin wonderland.plugin.Layout<unknown>
-	local makeUI = UI.new --[[@as fun(layout: any, render: any): wonderland.plugin.UI]]
-	local ui = makeUI(layoutPlugin, renderPlugin)
+
+	layoutPlugin:register(window)
+	local renderPlugin = {
+		sharedResources = nil,
+		draw = function(_, _) error("no renderer") end,
+		getContext = function(_, _) error("no renderer") end,
+		retarget = function(_, _) error("no renderer") end,
+		setRenderData = function(_, _, _) end,
+		size = function(_, _)
+			return 0, 0
+		end,
+	}
+	---@type wonderland.plugin.UI<unknown>
+	local ui = UI.new(layoutPlugin, renderPlugin)
+	---@type { waited: number? }
 	local waits = {}
 
+	---@type wonderland.plugin.TickHost
 	local handler = {
 		setTimeout = function(_, seconds)
 			waits.waited = seconds
 		end,
 	}
 
-	---@cast handler winit.EventManager
 	return ui, window, handler, waits
 end
 
 ---@param ui wonderland.plugin.UI
 ---@param window wonderland.RenderWindow
----@param handler winit.EventManager
+---@param handler wonderland.plugin.TickHost
 local function tick(ui, window, handler)
 	ui:tick(window, handler)
 end
@@ -165,12 +196,10 @@ test.it("takes the window it is for from the first it is asked about", function(
 		return 1.0
 	end)
 
-	local other = {}
-	---@cast other wonderland.RenderWindow
-	ui.layoutPlugin.contexts[other] = { window = other }
+	local other = { width = 0, height = 0 }
+	ui.layoutPlugin:register(other)
 
 	tick(ui, window, handler)
-	---@cast other winit.Window
 	tick(ui, other, handler)
 
 	test.equal(#windows, 1, "a callback is for one window, and it is the one it was first asked about")
@@ -213,13 +242,13 @@ test.it("registers an app's own work, which is what a screen is then asked about
 	test.truthy(ui ~= nil, "the plugins a screen needs are there to be asked")
 	test.equal(#assert(ui).tickers, 1, "and the callback went to the screen")
 
-	local window = {}
-	---@cast window wonderland.RenderWindow
-	assert(ui).layoutPlugin.contexts[window] = { window = window }
+	local window = { width = 0, height = 0 }
+	assert(ui).layoutPlugin.contexts[window] = aContext(window)
 
+	---@type { waited: number? }
 	local waits = {}
+	---@type wonderland.plugin.TickHost
 	local handler = { setTimeout = function(_, seconds) waits.waited = seconds end }
-	---@cast handler winit.EventManager
 	assert(ui):tick(window, handler)
 
 	test.equal(calls, 1, "which asks it on its own clock")

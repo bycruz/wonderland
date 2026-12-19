@@ -41,7 +41,9 @@ end
 
 ---@return string # What it is drawing now, for a screen to say
 function Effect:modeName()
-	return MODES[self.mode]
+	local name = MODES[self.mode]
+	if name == nil then error("unknown effect mode") end
+	return name
 end
 
 --- Moves every band on by the time that passed.
@@ -70,7 +72,8 @@ function Effect:update(dt)
 		-- falls reads as a painting: what is held is the cap above it, not the band
 		local held = self.levels[index]
 		self.levels[index] = level > held and level or held + (level - held) * math.min(1, dt * 9)
-		self.peaks[index] = level > self.peaks[index] and level or math.max(0, self.peaks[index] - dt * 0.45)
+		local peak = self.peaks[index] or 0
+		self.peaks[index] = level > peak and level or math.max(0, peak - dt * 0.45)
 		self.wave[index] = math.sin(self.phase * 2.4 + at * 9) * 0.5
 			+ math.sin(self.phase * 0.7 + at * 23) * 0.3
 			+ math.sin(self.phase * 3.1 - at * 4) * 0.2
@@ -90,7 +93,7 @@ function Effect:colour(level, towards)
 		r, g, b = r * k + 0.03 * towards, g * k + 0.04 * towards, b * k + 0.07 * towards
 	end
 
-	return { r, g, b, 1 }
+	return { r = r, g = g, b = b, a = 1 }
 end
 
 --- Draws the frame's shapes: what an element's `:canvas` callback is handed.
@@ -102,7 +105,7 @@ function Effect:draw(canvas)
 
 	-- The grid the scope sits on, which is what makes a level readable as a level.
 	for at = 0, math.floor(width / 48) do
-		canvas:line(at * 48 + 0.5, 0, at * 48 + 0.5, height, 1, { 0.16, 0.20, 0.30, 1 })
+		canvas:line(at * 48 + 0.5, 0, at * 48 + 0.5, height, 1, { r = 0.16, g = 0.20, b = 0.30, a = 1 })
 	end
 
 	if mode == "radial" then
@@ -110,7 +113,8 @@ function Effect:draw(canvas)
 		local least = math.min(width, height) * 0.22
 		local most = math.min(width, height) * 0.46
 
-		canvas:circle(middleX, middleY, least * (0.9 + self.levels[1] * 0.2), { 0.10, 0.14, 0.22, 1 })
+		local firstLevel = self.levels[1] or 0
+		canvas:circle(middleX, middleY, least * (0.9 + firstLevel * 0.2), { r = 0.10, g = 0.14, b = 0.22, a = 1 })
 
 		for index = 1, count do
 			local angle = index / count * TAU + self.phase * 0.4
@@ -131,11 +135,13 @@ function Effect:draw(canvas)
 	if mode == "waveform" then
 		-- The trace, as a line per sample: a canvas has no line strip, and a chain of them is the
 		-- same picture with nothing to keep between frames.
-		local previousX, previousY = 0, baseline - self.wave[1] * height * 0.22
+		local firstWave = self.wave[1] or 0
+		local previousX, previousY = 0, baseline - firstWave * height * 0.22
 
 		for index = 2, count do
 			local x = (index - 1) * step
-			local y = baseline - self.wave[index] * height * 0.22
+			local wave = self.wave[index] or 0
+			local y = baseline - wave * height * 0.22
 
 			canvas:line(previousX, previousY, x, y, 3, self:colour(self.levels[index], 0))
 
@@ -164,11 +170,12 @@ function Effect:draw(canvas)
 
 		canvas:rect(x, baseline - reach, barWidth, reach, self:colour(level, 0))
 		canvas:rect(x, baseline + 2, barWidth, reach * 0.42, self:colour(level, 0.55))
-		canvas:rect(x, baseline - self.peaks[index] * baseline * 0.86 - 3, barWidth, 3,
-			{ 0.95, 0.98, 1, 1 })
+		local peak = self.peaks[index] or 0
+		canvas:rect(x, baseline - peak * baseline * 0.86 - 3, barWidth, 3,
+			{ r = 0.95, g = 0.98, b = 1, a = 1 })
 	end
 
-	canvas:rect(0, baseline, width, 2, { 0.35, 0.55, 0.95, 1 })
+	canvas:rect(0, baseline, width, 2, { r = 0.35, g = 0.55, b = 0.95, a = 1 })
 end
 
 return Effect

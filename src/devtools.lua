@@ -99,6 +99,9 @@ local DEPTH_COLOURS = {
 ---@field y number
 ---@field node wonderland.Node
 
+--- The screen a panel can be put over, which an app and a headless screen both are.
+---@alias wonderland.Host wonderland.App<unknown> | wonderland.Headless<unknown>
+
 ---@class wonderland.Devtools: wonderland.Plugin
 ---@field name string
 ---@field on boolean
@@ -107,14 +110,14 @@ local DEPTH_COLOURS = {
 ---@field layoutPlugin wonderland.plugin.Layout?
 ---@field uiPlugin wonderland.plugin.UI?
 ---@field framedAt number?
----@field app wonderland.App?
+---@field app wonderland.Host?
 ---@field buildMs number?
 ---@field quads number?
 ---@field runs number?
 ---@field shownFps number?
 ---@field shownMs number?
 ---@field shownMemory number?
----@field framedUi wonderland.Element?
+---@field framedUi wonderland.plugin.UI?
 ---@field key string
 ---@field boxesKey string # Which key draws a box around every node rather than the one pointed at
 ---@field boxes boolean # Whether every box is being drawn, which is what a big screen pays for
@@ -334,7 +337,11 @@ local function drawBounds(self, canvas)
 		local picked = row.index == self.picked
 
 		if node.width > 0 and node.height > 0 and (picked or self.boxes) then
-			local colour = picked and "#ffd479cc" or DEPTH_COLOURS[row.depth % #DEPTH_COLOURS + 1]
+			local colour = DEPTH_COLOURS[row.depth % #DEPTH_COLOURS + 1]
+			if picked then
+				colour = "#ffd479cc"
+			end
+			if colour == nil then error("the depth colour is missing") end
 			local right, bottom = row.x + node.width, row.y + node.height
 
 			canvas:line(row.x, row.y, right, row.y, 1, colour)
@@ -501,7 +508,8 @@ local function treeRows(self, fits)
 	local first, picked = 1, nil
 
 	for at = 1, count do
-		if rows[at].index == self.picked then
+		local row = rows[at]
+		if row ~= nil and row.index == self.picked then
 			first = math.max(1, math.min(at - ABOVE, count - fits + 1))
 			break
 		end
@@ -512,13 +520,14 @@ local function treeRows(self, fits)
 
 	for at = first, math.min(first + fits - 1, count) do
 		local row = rows[at]
+		if row ~= nil then
+			if row.index == self.picked then
+				picked = #lines + 1
+			end
 
-		if row.index == self.picked then
-			picked = #lines + 1
+			lines[#lines + 1] = string.format("%s%s  %dx%d", string.rep(" ", row.depth * 2),
+				labelOf(row.node), row.node.width, row.node.height)
 		end
-
-		lines[#lines + 1] = string.format("%s%s  %dx%d", string.rep(" ", row.depth * 2),
-			labelOf(row.node), row.node.width, row.node.height)
 	end
 
 	if #lines == 0 then
@@ -539,10 +548,15 @@ function Devtools:overlay(window, tree)
 
 	local layout = self.layoutPlugin
 	local ctx = layout and layout.contexts[window] or nil
-	local screen = ctx and ctx.screen or nil
-	local root = ctx and ctx.root or nil
 
-	if not self.on or screen == nil or root == nil then
+	if not self.on or ctx == nil then
+		return tree
+	end
+
+	local screen = ctx.screen
+	local root = ctx.root
+
+	if screen == nil or root == nil then
 		return tree
 	end
 
@@ -626,15 +640,20 @@ function Devtools:overlay(window, tree)
 
 	self.wrapper = element.count()
 
-	box:style(FULL):children({
-		tree,
+	local children = {
 		-- What a canvas is drawn with is handed the canvas alone, and what it draws is this panel's
 		-- own walk of the app: the one closure a frame, over whatever the walk found.
 		div():style(BOUNDS):canvas(function(canvas) drawBounds(self, canvas) end),
 		panel(STATS, stats),
 		panel(TREE, treeLines, pickedRow),
 		panel(INSPECT, style),
-	})
+	}
+
+	if tree ~= nil then
+		table.insert(children, 1, tree)
+	end
+
+	box:style(FULL):children(children)
 
 	return box
 end
@@ -654,10 +673,10 @@ end
 function Devtools:resolve()
 	local app = self.app
 
-	if app ~= nil and app.getPlugin ~= nil then
-		self.layoutPlugin = self.layoutPlugin or app:getPlugin("layout")
-		self.renderPlugin = self.renderPlugin or app:getPlugin("render")
-		self.uiPlugin = self.uiPlugin or app:getPlugin("ui")
+	if app ~= nil then
+		self.layoutPlugin = self.layoutPlugin or app.layoutPlugin
+		self.renderPlugin = self.renderPlugin or app.renderPlugin
+		self.uiPlugin = self.uiPlugin or app.uiPlugin
 	end
 
 	local layout = self.layoutPlugin
@@ -716,7 +735,7 @@ function Devtools:resolve()
 	end
 end
 
----@param app wonderland.App
+---@param app wonderland.Host
 function Devtools:build(app)
 	self.app = app
 	self:resolve()
@@ -724,7 +743,7 @@ end
 
 --- A frame asked for now: what showing and hiding the panel is, since the screen the app's own
 --- events would ask for is the screen the panel was not in.
----@param window winit.Window?
+---@param window winit.Window|wonderland.RenderWindow?
 function Devtools:selfPresent(window)
 	self:resolve()
 
@@ -736,7 +755,7 @@ function Devtools:selfPresent(window)
 	end
 end
 
----@param event winit.Event
+---@param event wonderland.Event
 ---@param handler winit.EventManager
 function Devtools:event(event, handler)
 	self:resolve()
@@ -755,14 +774,16 @@ function Devtools:event(event, handler)
 	-- *per move* is one the display has not shown yet when the next move arrives, so each of them
 	-- waits for the one before it and the panel falls further behind the pointer the faster it is
 	-- dragged -- which is what asking for a frame nothing else wanted costs.
-	if event.name == "keyPress" and event.key == self.key then
-		self.on = not self.on
+	if event.name == "keyPress" then
+		if event.key == self.key then
+			self.on = not self.on
 
-		self:selfPresent(event.window)
-	elseif event.name == "keyPress" and event.key == self.boxesKey then
-		self.boxes = not self.boxes
+			self:selfPresent(event.window)
+		elseif event.key == self.boxesKey then
+			self.boxes = not self.boxes
 
-		self:selfPresent(event.window)
+			self:selfPresent(event.window)
+		end
 	end
 end
 

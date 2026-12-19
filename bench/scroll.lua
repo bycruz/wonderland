@@ -40,10 +40,10 @@ end
 
 assert(fontPath, "no font found: add one to FONT_PATHS in this file")
 
-local ROWS = tonumber(os.getenv("ROWS") or "110")
-local CARDS = tonumber(os.getenv("CARDS") or "4")
-local FRAMES = tonumber(os.getenv("FRAMES") or "240")
-local WARMUP = tonumber(os.getenv("WARMUP") or "40")
+local ROWS = assert(tonumber(os.getenv("ROWS") or "110"))
+local CARDS = assert(tonumber(os.getenv("CARDS") or "4"))
+local FRAMES = assert(tonumber(os.getenv("FRAMES") or "240"))
+local WARMUP = assert(tonumber(os.getenv("WARMUP") or "40"))
 local MODE = os.getenv("MODE")
 -- Whether the cards carry lines of text: a page with none is what the cost of a box of its own is.
 local TEXT = os.getenv("TEXT") ~= "0"
@@ -146,8 +146,8 @@ local function measure(name, factory, step)
 	local view = factory(state)
 	local elements = require("wonderland.element")
 
-	local layoutCtx = screen.plugins.layout.contexts[window]
-	local layoutScreen = layoutCtx and layoutCtx.screen
+	local layoutCtx = assert(screen.plugins.layout.contexts[window])
+	local layoutScreen = assert(layoutCtx.screen)
 
 	local stage
 	if STAGE == "layout" then
@@ -185,6 +185,7 @@ local function measure(name, factory, step)
 		-- draws it, and builds nothing.
 		stage = function()
 			local ctx = screen.plugins.layout.contexts[window]
+			if ctx == nil then return end
 			ctx.mustDraw = true
 			window.frameAsked = true
 			screen.plugins.ui:frame(window)
@@ -192,7 +193,7 @@ local function measure(name, factory, step)
 	elseif STAGE == "walk" then
 		stage = function()
 			screen.plugins.layout:refreshView(window)
-			screen.plugins.ui:walk(window, screen.plugins.layout.contexts[window], nil)
+			screen.plugins.ui:walk(window, assert(screen.plugins.layout.contexts[window]))
 		end
 	else
 		stage = function()
@@ -250,22 +251,28 @@ end
 
 print(string.format("a frame of a library page, %d rows of %d cards, %d frames:", ROWS, CARDS, FRAMES))
 
+---@class BenchMode
+---@field name string
+---@field factory fun(state: { offset: number }): (fun(): wonderland.Element)
+---@field step number?
+
+---@type BenchMode[]
 local modes = {
-	{ "scroll", libraryPage, 40 },
-	{ "idle", libraryPage, nil },
-	{ "text scroll", textPage, 40 },
-	{ "text idle", textPage, nil },
+	{ name = "scroll", factory = libraryPage, step = 40 },
+	{ name = "idle", factory = libraryPage },
+	{ name = "text scroll", factory = textPage, step = 40 },
+	{ name = "text idle", factory = textPage },
 }
 
 if MODE then
 	local wanted = MODE:gsub("%s+", " ")
 	for _, mode in ipairs(modes) do
-		if mode[1] == wanted then
-			measure(mode[1], mode[2], mode[3])
+		if mode.name == wanted then
+			measure(mode.name, mode.factory, mode.step)
 		end
 	end
 else
 	for _, mode in ipairs(modes) do
-		measure(mode[1], mode[2], mode[3])
+		measure(mode.name, mode.factory, mode.step)
 	end
 end

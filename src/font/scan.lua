@@ -16,16 +16,9 @@ local sfnt = require("wonderland.font.sfnt")
 
 local scan = {}
 
---- One face of one font file, as a walk finds it: which file, which font in it, and what it says it
---- is called. The class is the registry's, because a face is what a lookup answers with.
----@class wonderland.font.Face
----@field path string
----@field family string
----@field subfamily string
----@field metrics fun(self: wonderland.font.Face, pixelHeight: number): number, number
----@field weight number # As CSS counts it: 100 to 900
----@field italic boolean
----@field index number # Which face of the file, nought for a file that holds one
+-- One face of one font file, as a walk finds it: which file, which font in it, and what it says it
+-- is called. It is the registry's `wonderland.font.Face`, which reader.lua declares, not a second
+-- class of the same name: a face is what a lookup answers with.
 
 local isWindows = ffi.os == "Windows"
 local SEP = isWindows and "\\" or "/"
@@ -154,27 +147,14 @@ end
 
 --- The reads of one open file, as the header parser wants them: it seeks, which is what keeps a font
 --- file from being read whole to learn its name.
----
---- It is a table that is called rather than a closure, because a closure made here is an FNEW the
---- recorder gives up on for every file a scan reads -- and the metatable and its call are made once,
---- whatever a scan finds.
-local readerMeta = {}
-
----@param offset number
----@param length number
----@return string?
-function readerMeta.__call(self, offset, length)
-	local file = self.file
-
-	if file:seek("set", offset) == nil then return nil end
-
-	return file:read(length)
-end
-
 ---@param file file*
 ---@return wonderland.font.Reader
 local function readerOf(file)
-	return setmetatable({ file = file }, readerMeta)
+	return function(offset, length)
+		if file:seek("set", offset) == nil then return nil end
+
+		return file:read(length)
+	end
 end
 
 --- Every face of one font file, added to the index. A file that is not a font, that is cut off, or

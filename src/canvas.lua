@@ -123,7 +123,10 @@ local function colourOf(colour)
 		local named = NAMED[colour:lower()]
 
 		if named ~= nil then
-			packed = Quads.colour(named[1], named[2], named[3], 1)
+			local r, g, b = named[1], named[2], named[3]
+			if r ~= nil and g ~= nil and b ~= nil then
+				packed = Quads.colour(r, g, b, 1)
+			end
 		else
 			local hex = colour:match("^#(%x+)$")
 
@@ -170,6 +173,7 @@ end
 --- out of it as a shape of up to seven corners, which is what is drawn as the fan of them.
 ---@param clip wonderland.plugin.UI.Clip
 ---@param points number[] # The corners, a pair of numbers each, in the order they go round
+---@return number[]
 local function clipPoints(clip, points)
 	local inside = points
 
@@ -184,6 +188,9 @@ local function clipPoints(clip, points)
 			local x1, y1 = inside[at * 2 + 1], inside[at * 2 + 2]
 			local next2 = (at + 1) % count
 			local x2, y2 = inside[next2 * 2 + 1], inside[next2 * 2 + 2]
+			if x1 == nil or y1 == nil or x2 == nil or y2 == nil then
+				error("a corner of the shape is missing")
+			end
 			local first, second = test(x1, y1), test(x2, y2)
 
 			if first then
@@ -256,7 +263,9 @@ local function fan(self, points, colour)
 	local left, right, top, bottom = math.huge, -math.huge, math.huge, -math.huge
 
 	for at = 1, count do
-		local x, y = store.left + points[at * 2 - 1], store.top + points[at * 2]
+		local pointX, pointY = points[at * 2 - 1], points[at * 2]
+		if pointX == nil or pointY == nil then error("a corner of the shape is missing") end
+		local x, y = store.left + pointX, store.top + pointY
 
 		moved[at * 2 - 1], moved[at * 2] = x, y
 
@@ -274,7 +283,9 @@ local function fan(self, points, colour)
 		local corners = {}
 
 		for at = 1, count * 2 do
-			corners[at] = moved[at]
+			local point = moved[at]
+			if point == nil then error("a corner of the shape is missing") end
+			corners[at] = point
 		end
 
 		moved = clipPoints(clip, corners)
@@ -287,11 +298,18 @@ local function fan(self, points, colour)
 
 	local batch, z, white = store.batch, store.z, store.white
 	local halfWidth, halfHeight = store.halfWidth, store.halfHeight
+	local firstX, firstY = moved[1], moved[2]
+	if firstX == nil or firstY == nil then error("a corner of the shape is missing") end
 
 	for at = 1, count - 2 do
-		batch:triangle(moved[1] / halfWidth - 1.0, 1.0 - moved[2] / halfHeight,
-			moved[at * 2 + 1] / halfWidth - 1.0, 1.0 - moved[at * 2 + 2] / halfHeight,
-			moved[at * 2 + 3] / halfWidth - 1.0, 1.0 - moved[at * 2 + 4] / halfHeight, z, colour,
+		local x1, y1 = moved[at * 2 + 1], moved[at * 2 + 2]
+		local x2, y2 = moved[at * 2 + 3], moved[at * 2 + 4]
+		if x1 == nil or y1 == nil or x2 == nil or y2 == nil then
+			error("a corner of the shape is missing")
+		end
+		batch:triangle(firstX / halfWidth - 1.0, 1.0 - firstY / halfHeight,
+			x1 / halfWidth - 1.0, 1.0 - y1 / halfHeight,
+			x2 / halfWidth - 1.0, 1.0 - y2 / halfHeight, z, colour,
 			white)
 	end
 

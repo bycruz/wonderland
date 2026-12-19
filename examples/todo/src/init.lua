@@ -56,14 +56,20 @@ local EMPTY = sty():w("auto"):fg("#5c6473")
 ---@field text string
 ---@field done boolean
 
----@class TodoMessage
----@field type string
----@field value string
----@field by number
----@field to number
----@field id number
+---@alias TodoMessage
+--- | { type: "draft", value: string }
+--- | { type: "add", value: string }
+--- | { type: "scroll", by: number }
+--- | { type: "scrollTo", to: number }
+--- | { type: "toggle", id: number }
+--- | { type: "remove", id: number }
 
----@class TodoApp: wonderland.App
+---@param value never
+local function assertNever(value)
+	error("unhandled todo message: " .. tostring(value))
+end
+
+---@class TodoApp: wonderland.App<TodoMessage>
 ---@field todos Todo[]
 ---@field draft string
 ---@field nextId number
@@ -84,8 +90,10 @@ function App:init()
 end
 
 --- The height of the pane, and how far the list can scroll inside it.
----@param window wonderland.RenderWindow
+---@param self TodoApp
+---@param window winit.Window? | wonderland.RenderWindow
 local function extent(self, window)
+	window = assert(window)
 	local height = math.max(ROW_STEP, window.height - CHROME)
 	local content = #self.todos * ROW_STEP - (ROW_STEP - 36)
 
@@ -193,7 +201,7 @@ end
 
 ---@param message TodoMessage
 function App:update(message, window)
-	local kind = type(message) == "table" and message.type
+	local kind = message.type
 
 	if kind == "draft" then
 		self.draft = message.value
@@ -230,6 +238,8 @@ function App:update(message, window)
 		if index then
 			table.remove(self.todos, index)
 		end
+	else
+		assertNever(kind)
 	end
 
 	-- The list may have lost its last row, and the pane does not scroll past what is left.

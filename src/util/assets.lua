@@ -72,8 +72,8 @@ local FULL = { u0 = 0, v0 = 0, u1 = 1, v1 = 1 }
 --- Where the frames of a stream come from, where it is not the app: something with a frame to
 --- hand over and, if it loops, a way back to the first one. What `image` opens a file as is this.
 ---@class wonderland.FrameSource
----@field next fun(source: any): image.Image?
----@field rewind fun(source: any)?
+---@field next fun(source: wonderland.FrameSource): image.Image?
+---@field rewind fun(source: wonderland.FrameSource)?
 
 --- A stream of frames, drawn as the clock reaches them, and which of them is being shown.
 ---

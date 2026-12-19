@@ -78,9 +78,9 @@ local PHASES = 4
 
 --- One picture of packed glyphs, with room left in it.
 ---@class wonderland.font.Sheet
----@field image Image
+---@field image wonderland.Image
 ---@field texture number # 0 where there is no gpu to upload it to
----@field pixels ffi.cdata* # The sheet's own bytes, one or four a pixel, written in place
+---@field pixels ffi.ptr<ffi.uint8_t> # The sheet's own bytes, one or four a pixel, written in place
 ---@field channels number # One where the sheet is coverage only, four where it is a picture
 ---@field width number
 ---@field height number
@@ -320,7 +320,7 @@ function Atlas:sheet(colour)
 		end
 	end
 
-	---@type Image
+	---@type wonderland.Image
 	local image = { width = size, height = size, channels = channels, pixels = pixels }
 
 	---@type wonderland.font.Sheet
@@ -428,7 +428,9 @@ function Atlas:byGlyph(glyph, advance, phase)
 		return known
 	end
 
-	local packed = self:pack(reader.ink(self.face, glyph, self.pixelHeight, self:offset(phase)), advance)
+	local ink = reader.ink(self.face, glyph, self.pixelHeight, self:offset(phase))
+	if ink == nil then error("the glyph has no ink") end
+	local packed = self:pack(ink, advance)
 
 	self.glyphIds[key] = packed
 
@@ -440,6 +442,7 @@ end
 ---@param advance number
 ---@return wonderland.font.Glyph
 function Atlas:pack(ink, advance)
+	local pixels = ink.pixels
 	local sheet = ink.width > 0 and ink.height > 0 and self:room(ink.width, ink.height, ink.colour) or nil
 
 	---@type wonderland.font.Glyph
@@ -460,6 +463,7 @@ function Atlas:pack(ink, advance)
 	}
 
 	if sheet ~= nil then
+		pixels = assert(pixels)
 		local x, y = sheet.nextX, sheet.nextY
 		local width, height = ink.width, ink.height
 
@@ -470,7 +474,7 @@ function Atlas:pack(ink, advance)
 		-- multiplied by the alpha, which is divided back out here because the shader blends by it.
 		if ink.colour then
 			for row = 0, height - 1 do
-				local from = ink.pixels + row * width * 4
+				local from = pixels + row * width * 4
 				local into = sheet.pixels + ((y + row) * sheet.width + x) * 4
 
 				for column = 0, width - 1 do
@@ -493,7 +497,7 @@ function Atlas:pack(ink, advance)
 			end
 		elseif sheet.channels == COVERAGE_BYTES then
 			for row = 0, height - 1 do
-				local from = ink.pixels + row * width
+				local from = pixels + row * width
 				local into = sheet.pixels + (y + row) * sheet.width + x
 
 				for column = 0, width - 1 do
@@ -502,7 +506,7 @@ function Atlas:pack(ink, advance)
 			end
 		else
 			for row = 0, height - 1 do
-				local from = ink.pixels + row * width
+				local from = pixels + row * width
 				local into = sheet.pixels + ((y + row) * sheet.width + x) * 4 + 3
 
 				for column = 0, width - 1 do
@@ -548,7 +552,7 @@ end
 --- "leaving loop in root trace" that ends the recording of every frame. More than one sheet is
 --- rare enough to keep its loop in `flushRest`.
 ---@param sheets wonderland.font.Sheet[]
----@param pictures wonderland.TexturePictures
+---@param pictures TextureManager
 local function flushRest(sheets, pictures)
 	for index = 2, #sheets do
 		local sheet = sheets[index]

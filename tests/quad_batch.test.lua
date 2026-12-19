@@ -6,7 +6,7 @@ local batch = require("wonderland.util.quad_batch")
 
 --- A batch with one round quad written into it, for what it wrote to be read back.
 ---@param opts { radius: number, band: number?, blur: number?, r: number?, u0: number? }
----@return wonderland.ffi.wl_instance
+---@return wl_instance
 local function written(opts)
 	local quads = batch.new()
 

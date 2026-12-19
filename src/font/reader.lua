@@ -19,54 +19,33 @@ end
 --- its lines are, how far the pen moves for one, what its ink is, and whether it can give that ink
 --- back. `shape` and `ink` are for drawing a line as glyphs rather than characters, and a provider
 --- may have neither: what cannot shape is measured a character at a time.
----@class wonderland.font.Provider
----@field open fun(path: string, index: number?): wonderland.font.Face?, string?
----@field openBytes fun(content: string, index: number?): wonderland.font.Face?, string?
----@field shape fun(face: wonderland.font.Face, text: string, pixelHeight: number): wonderland.font.Shaped?
----@field ink fun(face: wonderland.font.Face, glyph: number, pixelHeight: number, opts: { offset: number? }?): wonderland.font.Ink?
----@field subpixel boolean? # Whether `ink` draws a glyph at the fraction of a pixel `opts.offset` names
+--- What reads fonts, in texter's provider shape: its own provider is what is installed by default,
+--- and a test can install one of its own.
+---@alias wonderland.font.Provider texter.Provider
 
---- A face: a font file read, as the atlas asks for one. A face read from bytes is the same kind of
---- thing; its `path` names no file, and `openBytes` is what made it.
----@class wonderland.font.Face
----@field path string?
----@field index number?
+--- A face: a font file read, as the atlas asks for one. texter's face is what the providers
+--- return; a scanned face carries the naming the registry found beside it.
+---@interface wonderland.font.Face: texter.Face
+---@field path string
+---@field index number
 ---@field family string?
 ---@field style string?
 ---@field weight number?
 ---@field italic boolean?
 ---@field subfamily string?
----@field metrics fun(self: wonderland.font.Face, pixelHeight: number): number, number
+---@field shape (fun(self: wonderland.font.Face, text: string, pixelHeight: number): wonderland.font.Shaped?)?
 
---- The ink of one glyph, in the reader's own buffer, valid until the next glyph is asked for.
----@class wonderland.font.Ink
----@field width number
----@field height number
----@field left number
----@field top number
----@field pixels ffi.cdata*?
----@field colour boolean? # Four bytes a pixel rather than one of coverage
+--- The ink of one glyph, as texter hands it over.
+---@alias wonderland.font.Ink texter.Ink
 
---- A string, shaped: its glyphs in the order they are drawn, left to right whatever way the text
---- reads, each with where it goes and which byte of the string it came from.
----@class wonderland.font.Shaped
----@field glyphs wonderland.font.ShapedGlyph[]
----@field width number
----@field rtl boolean
----@field text string
+--- A line of text, shaped: texter's line, in the order it is drawn.
+---@alias wonderland.font.Shaped texter.Line
 
---- One glyph of a shaped line. `cluster` is the byte of the string it came from, from nought: a
---- glyph is not a character -- a ligature is one glyph of two, an emoji one glyph of four bytes --
---- so the byte is what a caret and a click count in.
----@class wonderland.font.ShapedGlyph
----@field glyph number # Which glyph of the font it is
----@field cluster number
----@field x number # Where it goes, from the start of the line
----@field y number
----@field advance number
+--- One glyph of a shaped line.
+---@alias wonderland.font.ShapedGlyph texter.Glyph
 
 --- What a reader answers, which is `texter`'s where nothing else has been set.
----@type wonderland.font.Provider
+---@type wonderland.font.Provider?
 local provider = texter.provider
 
 -- Which reader handed each face out, held weakly. A face from a reader that is not in place now --
@@ -77,13 +56,13 @@ local opened = setmetatable({}, { __mode = "k" })
 local reader = {}
 
 --- What reads font files now.
----@return wonderland.font.Provider
+---@return wonderland.font.Provider?
 function reader.get()
 	return provider
 end
 
 --- Makes something else the reader of font files, for every font read from then on.
----@param replacement wonderland.font.Provider
+---@param replacement wonderland.font.Provider?
 function reader.set(replacement)
 	provider = replacement
 end
@@ -99,7 +78,9 @@ end
 ---@param face wonderland.font.Face
 ---@return boolean
 function reader.shapes(face)
-	return provider.shape ~= nil and opened[face] == provider
+	local current = provider
+
+	return current ~= nil and current.shape ~= nil and opened[face] == current
 end
 
 --- A line of text, shaped. The text is the whole of what one face draws of it: `wonderland.font.Font`
@@ -107,11 +88,13 @@ end
 ---@param face wonderland.font.Face
 ---@param text string
 ---@param pixelHeight number
----@return wonderland.font.Shaped
+---@return wonderland.font.Shaped?
 function reader.shape(face, text, pixelHeight)
-	assert(provider.shape ~= nil, "This reader does not shape text: measure it a character at a time")
+	local current = assert(provider, texter.why())
 
-	return provider.shape(face, text, pixelHeight)
+	assert(current.shape ~= nil, "This reader does not shape text: measure it a character at a time")
+
+	return current.shape(face, text, pixelHeight)
 end
 
 --- The ink of one glyph of a font, at a size, asked for at a fractional position: `offset` is how
@@ -121,9 +104,11 @@ end
 ---@param glyph number
 ---@param pixelHeight number
 ---@param offset number?
----@return wonderland.font.Ink
+---@return wonderland.font.Ink?
 function reader.ink(face, glyph, pixelHeight, offset)
-	return assert(provider.ink)(face, glyph, pixelHeight, offset ~= nil and { offset = offset } or nil)
+	local current = assert(provider, texter.why())
+
+	return current.ink(face, glyph, pixelHeight, offset ~= nil and { offset = offset } or nil)
 end
 
 --- Whether the ink of a glyph is drawn at the fraction of a pixel it is asked for. A reader that
@@ -132,7 +117,9 @@ end
 --- for each of a few fractions of a pixel and a line picks the one its pen is nearest.
 ---@return boolean
 function reader.subpixel()
-	return provider.subpixel == true
+	local current = provider
+
+	return current ~= nil and current.subpixel == true
 end
 
 --- What is missing, where something is.
@@ -145,16 +132,15 @@ end
 --- can: one file that holds every weight is how a phone ships its system font.
 ---@param path string
 ---@param index number?
----@param opts { weight: number? }?
 ---@return wonderland.font.Face? face
 ---@return string? err
-function reader.open(path, index, opts)
-	assert(texter.available(), texter.why())
+function reader.open(path, index)
+	local current = assert(provider, texter.why())
 
-	local face, err = provider.open(path, index, opts)
+	local face, err = current.open(path, index)
 
 	if face ~= nil then
-		opened[face] = provider
+		opened[face] = current
 	end
 
 	return face, err
@@ -167,9 +153,9 @@ end
 ---@return wonderland.font.Face? face
 ---@return string? err
 function reader.openBytes(content, index)
-	assert(texter.available(), texter.why())
+	local current = assert(provider, texter.why())
 
-	local openBytes = provider.openBytes
+	local openBytes = current.openBytes
 
 	if openBytes == nil then
 		return nil, "This reader cannot read a font from bytes"

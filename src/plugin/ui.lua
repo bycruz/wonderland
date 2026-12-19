@@ -11,7 +11,7 @@ local time = require("wonderland.time")
 -- The element arena, read by the node's index into it: what a caret is for, and what has been
 -- typed into the field it belongs to.
 local pointers, strings = wonderlandElement.pointers, wonderlandElement.strings
-local callbacks = wonderlandElement.callbacks
+local handlers = wonderlandElement.handlers
 
 -- The picture a shape of a canvas is drawn with, which is the one a box with no picture of its own
 -- is drawn with: a white pixel, so what a shape comes to is the colour it was given.
@@ -39,10 +39,37 @@ local now = time.now
 ---@field present fun() # A frame asked for now, for what it just did
 ---@field ui wonderland.plugin.UI?
 
----@class wonderland.plugin.UI: wonderland.Plugin
----@field layoutPlugin wonderland.plugin.Layout
----@field renderPlugin wonderland.plugin.Render
+--- What the ui asks of the layout between frames: the contexts it keeps, the caret it places,
+--- the keys it lets through, and the repeat rate a held key follows.
+---@class wonderland.plugin.UI.Layout<Message = unknown>
+---@field contexts table<wonderland.RenderWindow, wonderland.plugin.Layout.Context>
+---@field register fun(self: wonderland.plugin.UI.Layout<Message>, window: wonderland.RenderWindow)
+---@field keyRepeatDelay number
+---@field keyRepeatInterval number
+---@field refreshView fun(self: wonderland.plugin.UI.Layout<Message>, window: wonderland.RenderWindow)
+---@field getCaret fun(self: wonderland.plugin.UI.Layout<Message>, window: wonderland.RenderWindow): wonderland.Element?, number?, number?, number?, number?
+---@field setCaret fun(self: wonderland.plugin.UI.Layout<Message>, window: wonderland.RenderWindow, line: number, column: number, anchorLine: number?, anchorColumn: number?)
+---@field key fun(self: wonderland.plugin.UI.Layout<Message>, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string): Message | wonderland.plugin.Layout.Internal?
+
+--- What the ui asks of the renderer: the shared resources, a frame drawn, a target retaken, and
+--- the batch it hands over.
+---@class wonderland.plugin.UI.Render<Message = unknown>
+---@field sharedResources wonderland.plugin.Render.SharedResources?
+---@field draw fun(self: wonderland.plugin.Render<unknown>, ctx: wonderland.plugin.Render.Context): boolean
+---@field getContext fun(self: wonderland.plugin.Render<unknown>, window: wonderland.RenderWindow): wonderland.plugin.Render.Context
+---@field retarget fun(self: wonderland.plugin.Render<unknown>, window: wonderland.RenderWindow): boolean
+---@field setRenderData fun(self: wonderland.plugin.Render<unknown>, window: wonderland.RenderWindow, batch: wonderland.QuadBatch): wonderland.plugin.Render.Context?
+---@field size fun(self: wonderland.plugin.Render<unknown>, window: wonderland.RenderWindow): number, number
+
+--- The part of a window's event manager a tick schedules the next wake-up with.
+---@interface wonderland.plugin.TickHost
+---@field setTimeout fun(self: wonderland.plugin.TickHost, seconds: number?): unknown
+
+---@class wonderland.plugin.UI<Message = unknown>: wonderland.Plugin<Message>
+---@field layoutPlugin wonderland.plugin.UI.Layout<Message>
+---@field renderPlugin wonderland.plugin.Render<Message>
 ---@field batch wonderland.QuadBatch
+---@field canvas wonderland.Canvas
 ---@field tickers wonderland.plugin.UI.Ticker[] # What the app asked to be called back on
 ---@field frameClip wonderland.plugin.UI.Clip? # The clip of a frame being walked: see `UI:walk`
 ---@field frame (fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow))?
@@ -51,8 +78,8 @@ local now = time.now
 ---@field frame fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow)
 ---@field refreshView fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow)
 ---@field toggle fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, ctx: wonderland.plugin.Layout.Context)
----@field tick fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, handler: winit.EventManager): any?
----@field caretFor fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow): any
+---@field tick fun(self: wonderland.plugin.UI<Message>, window: wonderland.RenderWindow, handler: wonderland.plugin.TickHost): Message?
+---@field caretFor fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow): wonderland.plugin.UI.Caret?
 ---@field frameInterval number # The least time between frames, in seconds, for a window whose display rate is not known: see `UI:intervalOf`
 ---@field caretBlink number # How long a caret is drawn for and how long it is not, nought for one that stays
 local UI = {}
@@ -79,13 +106,14 @@ local CARET_BLINK = 0.5
 -- than it can hold -- which is a window that stops answering after a few seconds of dragging.
 local FRAME_INTERVAL = 1 / 60
 
----@param layoutPlugin wonderland.plugin.Layout
----@param renderPlugin wonderland.plugin.Render
----@return wonderland.plugin.UI
+---@generic Message
+---@param layoutPlugin wonderland.plugin.UI.Layout<Message>
+---@param renderPlugin wonderland.plugin.Render<Message> | wonderland.plugin.UI.Render<Message>
+---@return wonderland.plugin.UI<Message>
 function UI.new(layoutPlugin, renderPlugin)
 	return setmetatable({
 	layoutPlugin = layoutPlugin,
-	renderPlugin = renderPlugin,
+	renderPlugin = renderPlugin --[[@as wonderland.plugin.Render<Message>]],
 	batch = QuadBatch.new(),
 	canvas = Canvas.new(),
 	tickers = {},
@@ -109,7 +137,7 @@ end
 function UI:onTick(fn, window)
 	local ui = self
 	---@type wonderland.plugin.UI.Ticker
-	local ticker = { fn = fn, window = window, ui = ui}
+	local ticker = { fn = fn, window = window, ui = ui, cancel = function() end, present = function() end }
 
 	ticker.cancel = function()
 		ticker.cancelled = true
@@ -490,13 +518,23 @@ end
 -- The glyphs a tight loop cannot write: their index, the line origin they are placed from and the
 -- colour they are drawn in, in tables kept between frames, so that a glyph crossing the edge of its
 -- pane is drawn by the general path without the loop that draws the rest carrying those branches.
-local glyphEdge, glyphEdgeOrigins, glyphEdgeColours = {}, {}, {}
+---@type number[]
+local glyphEdge = {}
+---@type number[]
+local glyphEdgeOrigins = {}
+---@type number[]
+local glyphEdgeColours = {}
 
 -- Where each line of a run is drawn and from which byte its selection is counted, worked out before
 -- the glyphs are: the loop that draws the glyphs walks the lines with them rather than around them.
 -- Only the lines that have a glyph in them are kept, in order, so stepping to the next one is a
 -- comparison rather than a search.
-local walkLineOrigins, walkLineEnds, walkLineBases = {}, {}, {}
+---@type number[]
+local walkLineOrigins = {}
+---@type number[]
+local walkLineEnds = {}
+---@type number[]
+local walkLineBases = {}
 
 --- One glyph drawn the general way: what one crossing the edge of its pane needs, and what every
 --- glyph of a line is drawn with where the clip is round or the box is blurred.
@@ -603,7 +641,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 	-- array is of structs, so reading one out is a reference made for the reading, and one kept
 	-- across the glyph loop is a reference that cannot be given back before the loop needs it --
 	-- which is a reference a line per frame, for what is three numbers.
-	local lines = run.lines
+	local lines = assert(run.lines)
 	local lineCount = run.lineCount
 	local lineBase = 0
 
@@ -630,6 +668,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 
 				for at = 0, count - 1 do
 					local glyph = glyphs[first + at]
+					if glyph == nil then error("a glyph of the text run is missing") end
 					local colour = ink
 
 					if lineBase + glyph.cluster >= selFrom and lineBase + glyph.cluster < selTo then
@@ -649,6 +688,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 			else
 				for at = 0, count - 1 do
 					local glyph = glyphs[first + at]
+					if glyph == nil then error("a glyph of the text run is missing") end
 
 					clippedGlyph(batch, clip, glyph, math.floor(originX + glyph.x + 0.5),
 						math.floor(y + glyph.y + 0.5), zIndex, ink,
@@ -703,6 +743,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 	local lineEnd = ends[1]
 	local originX = origins[1]
 	local base = bases[1]
+	if lineEnd == nil or originX == nil or base == nil then return end
 	local scaleX, scaleY = frameScaleX, frameScaleY
 	local clipLeft, clipTop, clipRight, clipBottom = clip.left, clip.top, clip.right, clip.bottom
 	local total = run.count
@@ -718,9 +759,13 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 				lineEnd = ends[lineAt]
 				originX = origins[lineAt]
 				base = bases[lineAt]
+				if lineEnd == nil or originX == nil or base == nil then
+					error("a line of the text run is missing")
+				end
 			end
 
 			local glyph = glyphs[at]
+			if glyph == nil then error("a glyph of the text run is missing") end
 			local left = math.floor(originX + glyph.x + 0.5)
 			local top = math.floor(y + glyph.y + 0.5)
 			local right, bottom = left + glyph.width, top + glyph.height
@@ -760,9 +805,13 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 				lineAt = lineAt + 1
 				lineEnd = ends[lineAt]
 				originX = origins[lineAt]
+				if lineEnd == nil or originX == nil then
+					error("a line of the text run is missing")
+				end
 			end
 
 			local glyph = glyphs[at]
+			if glyph == nil then error("a glyph of the text run is missing") end
 			local left = math.floor(originX + glyph.x + 0.5)
 			local top = math.floor(y + glyph.y + 0.5)
 			local right, bottom = left + glyph.width, top + glyph.height
@@ -794,8 +843,11 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 	if edgeCount > 0 then
 		for edge = 1, edgeCount do
 			local glyph = glyphs[edges[edge]]
+			if glyph == nil then error("a clipped glyph of the text run is missing") end
+			local edgeOrigin = edgeOrigins[edge]
+			if edgeOrigin == nil then error("a clipped glyph lost its origin") end
 
-			clippedGlyph(batch, clip, glyph, math.floor(edgeOrigins[edge] + glyph.x + 0.5),
+			clippedGlyph(batch, clip, glyph, math.floor(edgeOrigin + glyph.x + 0.5),
 				math.floor(y + glyph.y + 0.5), zIndex, selecting and edgeColours[edge] or ink,
 				glyph.texture ~= 0 and glyph.texture or fallback, blur)
 		end
@@ -845,6 +897,7 @@ local function caretPen(run, line, byte)
 
 		for at = 0, count - 1 do
 				local glyph = glyphs[first + at]
+				if glyph == nil then error("a glyph of the text run is missing") end
 
 				if glyph.cluster >= byte then
 					local edge = glyph.pen + glyph.advance
@@ -862,6 +915,7 @@ local function caretPen(run, line, byte)
 
 	for at = 0, count - 1 do
 			local glyph = glyphs[first + at]
+			if glyph == nil then error("a glyph of the text run is missing") end
 
 			if glyph.cluster >= byte and (pen == nil or glyph.pen < pen) then
 				pen = glyph.pen
@@ -982,6 +1036,7 @@ local function selectionQuads(batch, clip, caret, element, node, x, y, z, fontMa
 
 				for at = 0, glyphLine.count - 1 do
 						local glyph = glyphs[glyphLine.first + at]
+						if glyph == nil then error("a glyph of the text run is missing") end
 
 						if glyph.width > 0 then
 							inkedLeft = math.min(inkedLeft or glyph.x, glyph.x)
@@ -1134,19 +1189,23 @@ local function caretAtPoint(run, node, x, y, pointX, pointY)
 	if glyphLine.rtl ~= 0 then
 		for at = 0, count - 1 do
 				local glyph = glyphs[first + at]
+				if glyph == nil then error("a glyph of the text run is missing") end
 
 				if target < glyph.pen + glyph.advance / 2 then
-					return line, at > 0 and glyphs[first + at - 1].cluster or PAST_THE_LINE
+					local previous = at > 0 and glyphs[first + at - 1] or nil
+					return line, previous ~= nil and previous.cluster or PAST_THE_LINE
 				end
 			end
 
-		return line, glyphs[first + count - 1].cluster
+		local last = glyphs[first + count - 1]
+		return line, last ~= nil and last.cluster or PAST_THE_LINE
 	end
 
 	local best, bestDistance = PAST_THE_LINE, math.abs(glyphLine.width - target)
 
 	for at = 0, count - 1 do
 			local glyph = glyphs[first + at]
+			if glyph == nil then error("a glyph of the text run is missing") end
 			local distance = math.abs(glyph.pen - target)
 
 			if distance < bestDistance then
@@ -1291,7 +1350,7 @@ end
 ---@param z number
 ---@param clip wonderland.plugin.UI.Clip
 local function canvasQuads(here, node, x, y, z, clip)
-	local draw = callbacks[here.oncanvas]
+	local draw = handlers[here.oncanvas]
 
 	if draw ~= nil then
 		local canvas = walkCanvas --[[@as wonderland.Canvas]]
@@ -1486,6 +1545,7 @@ end
 local function finishNode(index, x, y, z, clip)
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 	local node = screen.refs[index]
+	if node == nil then error("a node being finished is missing") end
 	local here = pointers[node.element]
 
 	if walkCaret ~= nil and here ~= nil and here == walkCaret.element and node.visible ~= 0
@@ -1515,6 +1575,7 @@ end
 local function enterNode(index, x, y, z, clip, inside, top)
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 	local node = screen.refs[index]
+	if node == nil then error("a node being entered is missing") end
 	local nodeX, nodeY = x + node.x, y + node.y
 	local nodeZ = z
 
@@ -1650,6 +1711,7 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 		local child = walkStackChild[top]
 		local entryX, entryY, entryZ = walkStackX[top], walkStackY[top], walkStackZ[top]
 		local entryInside, entryClip = walkStackInside[top], walkStackClips[top]
+		if entryClip == nil then error("the walk lost its clip") end
 
 		top = top - 1
 
@@ -1657,6 +1719,7 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 			top = enterNode(entry, entryX, entryY, entryZ, entryClip, entryInside, top)
 		else
 			local node = screen.refs[entry]
+			if node == nil then error("a node being walked is missing") end
 
 			if child < node.childCount then
 				-- This node is drawn already and has a child left: it goes back on the stack for
@@ -1742,13 +1805,16 @@ end
 ---
 --- The layout is asked before this is, because the plugins are asked in the order they were
 --- added, and it is the layout that says where the pointer is.
----@param event winit.Event
+---@generic Message
+---@param event wonderland.Event
 ---@param _handler winit.EventManager
----@param self wonderland.plugin.UI
+---@param self wonderland.plugin.UI<Message>
+---@return Message?
 function UI:event(event, _handler)
 	local name = event.name
 
 	if name == "redraw" then
+		if event.window == nil then return end
 		return self:frame(event.window)
 	end
 
@@ -1759,6 +1825,7 @@ function UI:event(event, _handler)
 	-- is not this one: its map is claimed by the window plugin, which asks for its first frame by
 	-- handing the app the message.
 	if name == "map" or name == "restore" then
+		if event.window == nil then return end
 		self:present(event.window)
 		return
 	end
@@ -1779,7 +1846,7 @@ function UI:event(event, _handler)
 				if ctx.hoverChanged or ctx.barDrag ~= nil or ctx.dragging ~= nil or ctx.selecting
 				or (ctx.pointer ~= nil and ctx.pointer.pressed) then
 					local requestRedraw = self.requestRedraw --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)]]
-					requestRedraw(self, event.window)
+					if event.window ~= nil then requestRedraw(self, event.window) end
 				elseif ctx.pointerDraw then
 					ctx.mustDraw = true
 					event.window.shouldRedraw = true
@@ -1802,7 +1869,7 @@ function UI:event(event, _handler)
 		end
 
 		local requestRedraw = self.requestRedraw --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)]]
-		requestRedraw(self, event.window, name == "resize")
+		if event.window ~= nil then requestRedraw(self, event.window, name == "resize") end
 	end
 end
 
@@ -1816,7 +1883,7 @@ end
 --- collector has to take back while the screen is drawn.
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param window wonderland.RenderWindow
----@param layoutPlugin wonderland.plugin.Layout
+---@param layoutPlugin wonderland.plugin.UI.Layout<unknown>
 ---@return boolean
 local function caretMoved(ctx, window, layoutPlugin)
 	local element, line, column, from, to = layoutPlugin:getCaret(window)
@@ -1867,8 +1934,8 @@ function UI:caretFor(window)
 	return {
 	element = element,
 	value = element.inputValue,
-	line = line,
-	column = column,
+	line = assert(line),
+	column = assert(column),
 	from = from,
 	to = to,
 	}
@@ -1998,10 +2065,11 @@ end
 --- some moments and one at others. Which presses are the keyboard's own is not something that can be
 --- worked out from what arrives, so it is not worked out: it is said, by the keyboard in winit,
 --- which marks the press of a repeat -- see `Layout:event`.
+---@generic Message
 ---@param window wonderland.RenderWindow
----@param handler winit.EventManager
----@return any? message # What a key that was due to repeat came to, if one was due
----@param self wonderland.plugin.UI
+---@param handler wonderland.plugin.TickHost
+---@return Message? message # What a key that was due to repeat came to, if one was due
+---@param self wonderland.plugin.UI<Message>
 function UI:tick(window, handler)
 	local ctx = self.layoutPlugin.contexts[window]
 
@@ -2029,6 +2097,14 @@ function UI:tick(window, handler)
 
 		if at >= ctx.repeatAt then
 			message = layout:key(window, assert(ctx.repeatKey), ctx.repeatMods, ctx.repeatTyped or assert(ctx.repeatKey))
+
+			-- A refresh is the layout's own plumbing, not a message an app is told about.
+			local changed = message ~= nil
+
+			if message ~= nil and type(message) == "table" and message.type == "_inputRefresh" then
+				message = nil
+			end
+
 			ctx.repeatAt = at + layout.keyRepeatInterval
 
 			-- A frame of its own, for the same reason a blink is one: a repeat held back for coming
@@ -2039,7 +2115,7 @@ function UI:tick(window, handler)
 			-- backspace in a field with nothing in front of the caret -- is a repeat that came to
 			-- nothing, and a frame of the whole screen for nothing is the cost of a hold paid at the
 			-- rate of a hold rather than the rate of what it does.
-			if message ~= nil then
+			if changed then
 				local requestRedraw = self.requestRedraw --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)]]
 				requestRedraw(self, window, true)
 			end
@@ -2163,7 +2239,7 @@ function UI:tick(window, handler)
 	end
 
 	if due ~= nil then
-		local setTimeout = handler.setTimeout --[[@as fun(self: winit.EventManager, seconds: number)]]
+		local setTimeout = handler.setTimeout
 		setTimeout(handler, due - at)
 	end
 

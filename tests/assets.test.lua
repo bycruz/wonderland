@@ -11,6 +11,26 @@ local TextureManager = require("wonderland.util.texture_manager")
 
 local div, sty = wonderland.div, wonderland.sty
 
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
+end
+
+---@generic K, V
+---@param map table<K, V>
+---@param key K
+---@return V
+local function itemIn(map, key)
+	local value = map[key]
+	if value == nil then error("missing map entry") end
+	return value
+end
+
 -- The two fixtures are found beside this file rather than by the working directory a test is run
 -- from, which is the project's own.
 local HERE = (debug.getinfo(1, "S").source:sub(2):match("^(.*)[/\\]") or ".")
@@ -57,7 +77,7 @@ local function written(width, height, channels, color, extension)
 	local path = os.tmpname() .. "." .. extension
 	local picture = image.new(width, height, channels)
 
-	picture:fill(color[1], color[2], color[3], color[4])
+	picture:fill(itemAt(color, 1), itemAt(color, 2), itemAt(color, 3), itemAt(color, 4))
 	assert(picture:save(path))
 
 	return path
@@ -248,12 +268,12 @@ test.skipIf(not canUpload)("uploads a picture in bands, so that one upload is ne
 	local picture = manager:upload(assert(image.load(path)))
 
 	test.equal(manager:getSize(picture), 200, "a picture is still the size it was uploaded at")
-	local slot = manager.slots[picture]
+	local slot = itemIn(manager.slots, picture)
 
 	test.equal(slot.base, 0, "its first band is the first layer of its texture")
 	test.equal(slot.scale, 2, "a picture of a hundred rows is two of the fifty a band holds")
 	test.equal(slot.last, 1, "and reaches the second layer of it")
-	test.equal(manager.textures[slot.texture].layers, 2, "which is what the texture was made with")
+	test.equal(itemIn(manager.textures, slot.texture).layers, 2, "which is what the texture was made with")
 
 	os.remove(path)
 	manager:destroy()
@@ -269,7 +289,7 @@ test.skipIf(not canUpload)("holds the frames of an animation in the layers they 
 	-- Every frame of the file that the clock has reached is drawn by an id of its own, and the
 	-- ones after the first few name a layer that a frame before them did: what is held is the
 	-- layers, not a layer a frame.
-	test.equal(manager.slots[assert(dance:current()).texture].base, 0,
+	test.equal(itemIn(manager.slots, assert(dance:current()).texture).base, 0,
 		"the frame the file came back with is the first layer")
 
 	local layers = {}
@@ -281,7 +301,7 @@ test.skipIf(not canUpload)("holds the frames of an animation in the layers they 
 			break
 		end
 
-		layers[index] = manager.slots[frame.texture].base
+		layers[index] = itemIn(manager.slots, frame.texture).base
 	end
 
 	test.equal(layers[1], 1, "the next frame of the file is the next layer")
@@ -290,7 +310,8 @@ test.skipIf(not canUpload)("holds the frames of an animation in the layers they 
 	test.equal(layers[4], 1)
 
 	test.equal(manager.textureCount, before + 1, "and the whole animation is one texture of layers")
-	test.equal(manager.textures[manager.slots[assert(dance:current()).texture].texture].layers, 4)
+	local currentSlot = itemIn(manager.slots, assert(dance:current()).texture)
+	test.equal(itemIn(manager.textures, currentSlot.texture).layers, 4)
 
 	screen:close()
 end)
@@ -390,10 +411,10 @@ test.skipIf(not canUpload)("rebinds every picture when the band buffer grows", f
 	for _ = 1, 4 do early[#early + 1] = textures:upload(decoded(1, 1, 7)) end
 
 	local before = {}
-	for _, slot in ipairs(early) do before[slot] = textures.textures[slot].bindGroup end
-	local whiteBefore = textures.textures[0].bindGroup
+	for _, slot in ipairs(early) do before[slot] = itemIn(textures.textures, slot).bindGroup end
+	local whiteBefore = itemIn(textures.textures, 0).bindGroup
 
-	textures:release({ slot = early[2] })
+	textures:release({ slot = itemAt(early, 2) })
 
 	-- The first picture past the capacity is what makes the buffer again.
 	while textures.slotCapacity == 64 do textures:upload(decoded(1, 1, 7)) end
@@ -405,7 +426,7 @@ test.skipIf(not canUpload)("rebinds every picture when the band buffer grows", f
 				"a picture past the released one is bound to the buffer that exists")
 		end
 	end
-	test.truthy(textures.textures[0].bindGroup ~= whiteBefore,
+	test.truthy(itemIn(textures.textures, 0).bindGroup ~= whiteBefore,
 		"and so is the picture a box with none of its own is drawn with")
 
 	screen:close()

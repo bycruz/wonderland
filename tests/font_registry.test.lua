@@ -16,6 +16,16 @@ local sfnt = require("wonderland.font.sfnt")
 local Registry = require("wonderland.font.registry")
 local scan = require("wonderland.font.scan")
 
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
+end
+
 local isWindows = ffi.os == "Windows"
 
 ---@param value number
@@ -174,6 +184,7 @@ end
 --- A command that has to work, on the shell the platform runs one with.
 ---@param command string
 local function sh(command)
+	---@type boolean|integer # Lua 5.2-compat runtimes return true on success instead of nought
 	local ok = os.execute(command)
 
 	assert(ok == true or ok == 0, "the shell refused: " .. command)
@@ -215,10 +226,11 @@ test.it("reads the family and the subfamily a font gives itself", function()
 	local faces = Registry.new({ dirs = { dir } }):faces()
 
 	test.equal(#faces, 1, "one file is one face")
-	test.equal(faces[1].family, "Test Sans")
-	test.equal(faces[1].subfamily, "Bold")
-	test.equal(faces[1].index, 0, "a file that holds one font is asked for as its font nought")
-	test.includes(assert(faces[1].path), "Some.ttf")
+	local face = itemAt(faces, 1)
+	test.equal(face.family, "Test Sans")
+	test.equal(face.subfamily, "Bold")
+	test.equal(face.index, 0, "a file that holds one font is asked for as its font nought")
+	test.includes(assert(face.path), "Some.ttf")
 
 	removeDir(dir)
 end)
@@ -231,7 +243,7 @@ test.it("takes the typographic family over the family name", function()
 		typographicSubfamily = "SemiBold",
 	}) } })
 
-	local face = Registry.new({ dirs = { dir } }):faces()[1]
+	local face = itemAt(Registry.new({ dirs = { dir } }):faces(), 1)
 
 	test.equal(face.family, "Inter", "the name a stylesheet writes, not the name the file is filed under")
 	test.equal(face.subfamily, "SemiBold")
@@ -259,15 +271,15 @@ test.it("reads the weight out of the OS/2 table", function()
 
 	local faces = Registry.new({ dirs = { dir } }):faces()
 
-	test.equal(faces[1].weight, 400, "the index puts the lighter face of a family first")
-	test.equal(faces[2].weight, 700)
+	test.equal(itemAt(faces, 1).weight, 400, "the index puts the lighter face of a family first")
+	test.equal(itemAt(faces, 2).weight, 700)
 
 	removeDir(dir)
 end)
 
 test.it("reads italic from the selection flags of OS/2", function()
 	local dir = fontsDir({ { name = "Slanted.ttf", data = buildFont({ family = "Slanted Sans", italic = true }) } })
-	local face = Registry.new({ dirs = { dir } }):faces()[1]
+	local face = itemAt(Registry.new({ dirs = { dir } }):faces(), 1)
 
 	test.truthy(face.italic, "bit nought of fsSelection is what a font sets to say it is italic")
 
@@ -281,7 +293,7 @@ test.it("reads italic from the head table where a font has none in OS/2", functi
 		macItalic = true,
 	}) } })
 
-	local face = Registry.new({ dirs = { dir } }):faces()[1]
+	local face = itemAt(Registry.new({ dirs = { dir } }):faces(), 1)
 
 	test.truthy(face.italic, "macStyle says the same thing for a font that was made before OS/2")
 	test.equal(face.weight, 400, "and a font that says nothing about its weight is set in the regular one")
@@ -299,13 +311,14 @@ test.it("indexes every font a collection holds", function()
 	local faces = registry:faces()
 
 	test.equal(#faces, 2, "two fonts in one file are two faces")
-	test.equal(faces[1].index, 0, "the first of them is the font at the front of the file")
-	test.equal(faces[2].index, 1)
-	test.equal(faces[1].path, faces[2].path, "and both are drawn from the same file")
+	local first, second = itemAt(faces, 1), itemAt(faces, 2)
+	test.equal(first.index, 0, "the first of them is the font at the front of the file")
+	test.equal(second.index, 1)
+	test.equal(first.path, second.path, "and both are drawn from the same file")
 
 	local path, index = registry:path("Collected", { weight = 700 })
 
-	test.equal(path, faces[1].path, "a lookup of the heavier of them")
+	test.equal(path, first.path, "a lookup of the heavier of them")
 	test.equal(index, 1, "says which font of the file to draw")
 
 	removeDir(dir)
@@ -324,7 +337,7 @@ test.it("skips a file whose tables cannot be believed rather than raising", func
 	local faces = Registry.new({ dirs = { dir } }):faces()
 
 	test.equal(#faces, 1, "the one file that is a font is the one face")
-	test.equal(faces[1].family, "Readable", "a file cut short or full of noise is skipped and not raised on")
+	test.equal(itemAt(faces, 1).family, "Readable", "a file cut short or full of noise is skipped and not raised on")
 
 	removeDir(dir)
 end)
@@ -333,9 +346,11 @@ test.it("reads a font's header and not the font", function()
 	local dir = fontsDir({ { name = "Big.ttf", data = buildFont({ family = "Big Sans", padding = 400000 }) } })
 	local file = assert(io.open(dir .. "/Big.ttf", "rb"))
 	local read = 0
+	---@param offset number
+	---@param length number
+	---@return string?
 	local reader = function(offset, length)
-		local start = offset --[[@as number]]
-		if file:seek("set", start) == nil then
+		if file:seek("set", offset) == nil then
 			return nil
 		end
 
@@ -452,10 +467,10 @@ test.it("puts the family asked for first in the fallbacks and the default last",
 	local paths = registry:fallbacks("Inter")
 
 	test.equal(#paths, 4, "the family, a font with the ranges it has nothing for, an emoji font, and the default")
-	test.includes(paths[1], "Inter.ttf", "the family asked for is asked first")
-	test.includes(paths[2], "CJK.ttf", "then a sans that has the script a latin font has not")
-	test.includes(paths[3], "Emoji.ttf", "then a picture in place of a character")
-	test.includes(paths[4], "DejaVuSans.ttf", "and the default is the last thing tried")
+	test.includes(itemAt(paths, 1), "Inter.ttf", "the family asked for is asked first")
+	test.includes(itemAt(paths, 2), "CJK.ttf", "then a sans that has the script a latin font has not")
+	test.includes(itemAt(paths, 3), "Emoji.ttf", "then a picture in place of a character")
+	test.includes(itemAt(paths, 4), "DejaVuSans.ttf", "and the default is the last thing tried")
 
 	removeDir(dir)
 end)
@@ -472,10 +487,10 @@ test.it("asks for a script a latin font has nothing of, after the font of pictur
 	local paths = registry:fallbacks("Inter")
 
 	test.equal(#paths, 4, "the two scripts this machine has are asked for after the font of pictures")
-	test.includes(paths[1], "Inter.ttf")
-	test.includes(paths[2], "Emoji.ttf", "the font of pictures is asked before the scripts")
-	test.includes(paths[3], "Arabic.ttf", "then the script a line of arabic is drawn with")
-	test.includes(paths[4], "Hebrew.ttf", "and the next one")
+	test.includes(itemAt(paths, 1), "Inter.ttf")
+	test.includes(itemAt(paths, 2), "Emoji.ttf", "the font of pictures is asked before the scripts")
+	test.includes(itemAt(paths, 3), "Arabic.ttf", "then the script a line of arabic is drawn with")
+	test.includes(itemAt(paths, 4), "Hebrew.ttf", "and the next one")
 
 	test.deepEqual(registry:fallbacks("No Such Family"),
 		{ registry:default(), assert(paths[2]), assert(paths[3]), assert(paths[4]) },
@@ -494,7 +509,7 @@ test.it("finds a script by the name of the family it is in, where no known famil
 	local paths = registry:fallbacks("Inter")
 
 	test.equal(#paths, 2, "the family asked for and the script")
-	test.includes(paths[2], "Naskh.ttf",
+	test.includes(itemAt(paths, 2), "Naskh.ttf",
 		"a family whose own name says which script it is for is what a machine nobody listed is asked about")
 
 	removeDir(dir)
@@ -504,7 +519,7 @@ test.it("keeps a path out of the fallbacks twice asked for", function()
 	local dir = fontsDir({ { name = "DejaVuSans.ttf", data = buildFont({ family = "DejaVu Sans" }) } })
 	local registry = Registry.new({ dirs = { dir } })
 
-	test.deepEqual(registry:fallbacks("DejaVu Sans"), { registry:faces()[1].path },
+	test.deepEqual(registry:fallbacks("DejaVu Sans"), { itemAt(registry:faces(), 1).path },
 		"a family that is the default is in the list once")
 
 	test.equal(#registry:fallbacks("No Such Family"), 1, "and a family the machine does not have at all is the default alone")
@@ -518,7 +533,7 @@ test.it("looks only where it was pointed", function()
 	local faces = registry:faces()
 
 	test.equal(#faces, 1, "the platform's own font directories are not looked at when dirs are given")
-	local facePath = assert(faces[1].path)
+	local facePath = assert(itemAt(faces, 1).path)
 	test.truthy(facePath:find(dir, 1, true) ~= nil, "the one face is the file that was written")
 	test.equal(registry:default(), facePath, "and the default is a font from there")
 	test.equal(registry:path("DejaVu Sans"), facePath,
@@ -540,7 +555,7 @@ test.it("looks under a filesystem root for the platform's font directories", fun
 	local faces = Registry.new({ roots = { root } }):faces()
 
 	test.equal(#faces, 1, "a root is walked where it keeps fonts, and a font two directories down is found")
-	test.equal(faces[1].family, "Rooted Sans")
+	test.equal(itemAt(faces, 1).family, "Rooted Sans")
 
 	removeDir(root)
 end)
@@ -550,7 +565,7 @@ test.it("takes a root that is a directory of fonts for what it is", function()
 	local faces = Registry.new({ roots = { root } }):faces()
 
 	test.equal(#faces, 1, "a root with none of the platform's directories under it is a font directory")
-	test.equal(faces[1].family, "Plain Sans")
+	test.equal(itemAt(faces, 1).family, "Plain Sans")
 
 	removeDir(root)
 end)
@@ -608,7 +623,7 @@ end
 -- A user's fonts are one directory of their data directory, and the rest of it -- icons, themes,
 -- applications -- is a walk of a machine's whole desktop. What is checked here is the path a scan
 -- asks for rather than a machine's own: the data directory below is the test's.
-test.skipIf(isWindows or jit.android)("looks for a user's fonts in the fonts directory of a data directory",
+test.skipIf(isWindows or jit.android == true)("looks for a user's fonts in the fonts directory of a data directory",
 	function()
 		local home = fontsDir({})
 		local data = home .. "/share"
@@ -635,12 +650,12 @@ test.skipIf(isWindows or jit.android)("looks for a user's fonts in the fonts dir
 		local faces = Registry.new({ dirs = mine }):faces()
 
 		test.equal(#faces, 1, "a font under icons is not a font of the machine")
-		test.equal(faces[1].family, "User Sans")
+		test.equal(itemAt(faces, 1).family, "User Sans")
 
 		removeDir(home)
 	end)
 
-test.skipIf(isWindows or jit.android)("takes the default data directory from the home directory", function()
+test.skipIf(isWindows or jit.android == true)("takes the default data directory from the home directory", function()
 	local home = fontsDir({})
 	local dirs = scan.dirs({ env = { HOME = home } })
 

@@ -182,7 +182,10 @@ function sfnt.names(reader, offset)
 		return nil
 	end
 
-	local nameAt, nameLength, os2At, headAt = nil, nil, nil, nil
+	local nameAt = 0
+	local nameLength = 0
+	local os2At = 0
+	local headAt = 0
 
 	for index = 0, tables - 1 do
 		local at = index * 16 + 1
@@ -199,13 +202,13 @@ function sfnt.names(reader, offset)
 
 	-- A file with no name table is a file no family name leads to, and one whose name table
 	-- claims to be larger than any name table is a directory with nothing to believe in it.
-	if nameAt == nil or nameLength == 0 or nameLength > MAX_TABLE then
+	if nameAt == 0 or nameLength == 0 or nameLength > MAX_TABLE then
 		return nil
 	end
 
 	-- A table's offset counts from the start of the file, not from the start of the font inside a
 	-- collection: a `.ttc` names every face's tables against the one file they share.
-	local table = reader(nameAt, assert(nameLength))
+	local table = reader(nameAt, nameLength)
 
 	if table == nil or #table < 6 then
 		return nil
@@ -220,7 +223,7 @@ function sfnt.names(reader, offset)
 	local weight = 400
 	local italic = false
 
-	if os2At ~= nil then
+	if os2At ~= 0 then
 		-- usWeightClass is at four bytes in and fsSelection at sixty-two, and the table is under
 		-- a hundred bytes: it is read in one slice rather than sought into twice. A table shorter
 		-- than that read is an old or a broken one, and the file's weight is then unknown.
@@ -237,7 +240,7 @@ function sfnt.names(reader, offset)
 		end
 	end
 
-	if not italic and headAt ~= nil then
+	if not italic and headAt ~= 0 then
 		-- macStyle is at forty-four bytes in. It is consulted where `OS/2` said upright or was not
 		-- there at all, because a Mac-made font slants its italic in that flag and never had an
 		-- `OS/2` table to say otherwise.

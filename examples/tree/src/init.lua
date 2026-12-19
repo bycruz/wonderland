@@ -145,14 +145,22 @@ end
 ---@field depth number
 ---@field parent Entry?
 
----@class TreeMessage
----@field type string
----@field at number
----@field by number
----@field to number
----@field size number
+---@alias TreeMessage
+--- | { type: "step", by: number }
+--- | { type: "open" }
+--- | { type: "shut" }
+--- | { type: "use" }
+--- | { type: "pick", at: number }
+--- | { type: "scroll", by: number }
+--- | { type: "scrollTo", to: number }
+--- | { type: "resize", size: number }
 
----@class Tree: wonderland.App
+---@param value never
+local function assertNever(value)
+	error("unhandled tree message: " .. tostring(value))
+end
+
+---@class Tree: wonderland.App<TreeMessage>
 ---@field rows TreeRow[] # What the tree shows: every folder that is open and what is in it
 ---@field at number # Which of them is chosen, 0 for none
 ---@field width number # How wide the sidebar is, in pixels, as it was last dragged to
@@ -178,7 +186,8 @@ end
 ---@param self Tree
 function App:flatten()
 	local rows = {}
-	local chosen = self.rows[self.at] and self.rows[self.at].entry
+	local current = self.rows[self.at]
+	local chosen = current ~= nil and current.entry or nil
 	local at = 0
 
 	---@param entries Entry[]
@@ -231,15 +240,15 @@ end
 --- How tall the tree's pane is: the sidebar is as tall as the window and the pane fills it, so
 --- what the rows are scrolled inside is the window's own height. It is worked out here rather than
 --- asked of the layout because what is scrolled where is state, and state is the app's.
----@param window wonderland.RenderWindow
+---@param window winit.Window?
 local function paneHeight(window)
-	return window.height
+	return assert(window).height
 end
 
 --- Keeps the chosen row inside the pane, which is what walking a tree with the keyboard needs and
 --- what the library cannot do: the rows are the app's, so where they are is the app's.
 ---@param self Tree
----@param window wonderland.RenderWindow
+---@param window winit.Window?
 function App:reveal(window)
 	---@type TreeRow[]
 	local rows = self.rows
@@ -261,7 +270,7 @@ end
 
 --- How far the rows can be scrolled, which is what is left of them past the pane.
 ---@param self Tree
----@param window wonderland.RenderWindow
+---@param window winit.Window?
 ---@return number
 function App:most(window)
 	return math.max(0, #self.rows * ROW_STEP - (ROW_STEP - ROW_H) - paneHeight(window))
@@ -359,7 +368,7 @@ end
 
 ---@param message TreeMessage
 function App:update(message, window)
-	local kind = type(message) == "table" and message.type
+	local kind = message.type
 	---@type TreeRow[]
 	local rows = self.rows
 	local row = rows[self.at]
@@ -415,6 +424,8 @@ function App:update(message, window)
 		self.offset = math.min(self:most(window), math.max(0, message.to))
 	elseif kind == "resize" then
 		self.width = message.size
+	else
+		assertNever(kind)
 	end
 
 	-- The one the keyboard moved to may be past what the pane shows, and a tree the keyboard walks

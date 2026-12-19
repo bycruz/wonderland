@@ -440,6 +440,7 @@ test.it("a gap goes between children and not after the last one", function()
 end)
 
 test.it("justify says where the children sit along the axis", function()
+	---@param justify "start" | "center" | "end" | "space-between" | "space-around"
 	local function placed(justify)
 		local screen = solve(div():style(sty():row():justify(justify)):children(
 			div():style(sty():w(100)),
@@ -479,6 +480,7 @@ test.it("space-between and space-around spread the children out", function()
 end)
 
 test.it("align says where they sit across the axis", function()
+	---@param align "start" | "center" | "end"
 	local function placed(align)
 		local screen = solve(div():style(sty():row():align(align)):children(div():style(sty():h(50))), 400, 300)
 

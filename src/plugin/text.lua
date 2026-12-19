@@ -15,6 +15,7 @@ local TEXT_INPUT, GROWS = wonderlandElement.TEXT_INPUT, wonderlandElement.GROWS
 
 -- The styles a slot is read from, as references: a slot read out of the array is a reference made
 -- for the reading, and a measure reads one per element. See `refs` in `wonderland.style`.
+---@type table<number, wonderland.StyleSlot>
 local styleRefs = style.refs
 
 -- The bits of a style that are about the font its contents are drawn in: a style that names any
@@ -22,7 +23,7 @@ local styleRefs = style.refs
 local TYPOGRAPHY = style.PRESENT.fontFamily | style.PRESENT.fontSize | style.PRESENT.fontWeight
 	| style.PRESENT.fontItalic
 
----@class wonderland.plugin.Text: wonderland.Plugin
+---@class wonderland.plugin.Text<Message = unknown>: wonderland.Plugin<Message>
 ---@field renderPlugin wonderland.plugin.Render
 ---@field fonts table<number, table<number, wonderland.font.Font>> # A style's font, by what it inherits
 local Text = {}
@@ -115,8 +116,10 @@ local function measureInto(self, element, inherited, limit)
 
 	while top > 0 do
 		local measure = stackElement[top]
+		if measure == nil then error("the element stack lost an element") end
 		local inheritedHere = stackFont[top]
 		local depth = stackDepth[top]
+		if depth == nil then error("the element stack lost its depth") end
 		local font = inheritedHere
 
 		top = top - 1
@@ -132,6 +135,7 @@ local function measureInto(self, element, inherited, limit)
 		-- array, and refreshed when it is copied to a bigger one -- which is a build, and a measure
 		-- comes after it. See `refs` in `wonderland.style`.
 		local base = styleRefs[measure.baseStyle]
+		if base == nil then error("the element's style is not in the arena") end
 
 		-- A font an element was handed by number is one an app wired up itself, and one it named by
 		-- family or size is a change to the font its contents inherit.

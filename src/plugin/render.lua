@@ -10,6 +10,7 @@ local QuadBatch = require("wonderland.util.quad_batch")
 local FontManager = require("wonderland.util.font_manager")
 local backend = require("wonderland.backend")
 
+---@type "spirv" | "glsl"
 local shaderType = backend.shaderType
 local shaderExt = backend.shaderExt
 
@@ -18,6 +19,7 @@ local shaderExt = backend.shaderExt
 -- what OpenGL has always drawn; Vulkan's X8_D24 is a packed format a driver is allowed not to have,
 -- which is why 32-bit float is beside it. The first one a device draws a pipeline with is the one
 -- every depth attachment of this plugin is made in.
+---@type hood.TextureFormat[]
 local DEPTH_FORMATS = backend.isVulkan and { "depth24plus", "depth32float" } or { "depth24plus" }
 
 -- The formats a swapchain of this library's is made in, in the order tried, and the same on every
@@ -40,16 +42,16 @@ local SURFACE_FORMATS = { "bgra8unorm", "rgba8unorm" }
 ---@field quadPipeline hood.Pipeline
 ---@field frames wonderland.plugin.Render.Frame[] # The gpu's copies of the frame, one a frame the swapchain can have in flight
 ---@field drawn wonderland.plugin.Render.Frame? # The copy the last frame was drawn from
----@field instances ffi.cdata* # uint8_t*, the instances of the frame's quads as the ui handed them over
+---@field instances ffi.ptr<ffi.uint8_t> # The instances of the frame's quads as the ui handed them over
 ---@field instanceBytes number # How many bytes of them the frame is
----@field corners ffi.cdata* # wl_corner*, the four corners every quad of it is drawn as
+---@field corners ffi.ptr<wl_corner> # The four corners every quad of it is drawn as
 ---@field version number # Counts the frames handed over, so a copy behind it is written again
 ---@field quadIndex hood.Buffer
 ---@field target hood.Texture? # What this frame draws into, taken before the screen is built for it
 ---@field targetView hood.TextureView?
 ---@field targetWidth number # And how big it is, which is what a screen of this frame is laid out at
 ---@field targetHeight number
----@field quadRuns ffi.cdata*? # uint32_t*, the texture and first quad of each run
+---@field quadRuns ffi.ptr<ffi.uint32_t>? # The texture and first quad of each run
 ---@field instanceCapacity number # Bytes `instances` holds before it grows
 ---@field cornerCapacity number # How many corners there are, which never changes
 ---@field runCapacity number # How many runs of quads fit before the run buffer grows
@@ -98,21 +100,15 @@ local SURFACE_FORMATS = { "bgra8unorm", "rgba8unorm" }
 ---@field fontManager FontManager
 ---@field assets wonderland.Assets
 
----@class wonderland.plugin.Render<Message>: wonderland.Plugin, { onWindowCreate: Message }
----@field windowPlugin wonderland.plugin.Window<any>
+---@class wonderland.plugin.Render<Message = unknown>: wonderland.Plugin<Message>
+---@field const windowPlugin wonderland.plugin.Window<unknown>
 ---@field mainCtx wonderland.plugin.Render.Context?
 ---@field contexts table<wonderland.RenderWindow, wonderland.plugin.Render.Context>
 ---@field targets { surface: wonderland.Surface, draw: fun(encoder: hood.CommandEncoder, view: hood.TextureView, width: number, height: number), width: number, height: number }[] # The surfaces the app fills, in the order they were made
 ---@field sharedResources wonderland.plugin.Render.SharedResources?
 ---@field device hood.Device? # Made when a window is first registered: see `RenderPlugin:getDevice`
----@field depthFormat string? # The depth format this device draws with, worked out with the first pipeline
----@field presentMode string # How frames reach the display
----@field draw fun(self: wonderland.plugin.Render, context: wonderland.plugin.Render.Context)
----@field getContext fun(self: wonderland.plugin.Render, window: wonderland.RenderWindow): wonderland.plugin.Render.Context
----@field getDevice fun(self: wonderland.plugin.Render): hood.Device
----@field size fun(self: wonderland.plugin.Render, window: wonderland.RenderWindow): number, number
----@field getPixels fun(self: wonderland.plugin.Render, context: wonderland.plugin.Render.Context): string?, string?
----@field target fun(self: wonderland.plugin.Render, width: number, height: number, opts: { format: string?, draw: fun(encoder: hood.CommandEncoder, view: hood.TextureView, width: number, height: number)? }?): wonderland.Surface
+---@field depthFormat hood.TextureFormat? # The depth format this device draws with, worked out with the first pipeline
+---@field presentMode hood.PresentMode # How frames reach the display
 local RenderPlugin = {}
 
 -- How many frames in a row may be asked for while there is still nothing to draw into.
@@ -128,7 +124,7 @@ RenderPlugin.__index = RenderPlugin
 --- by refusing the next image, which `retarget` answers; Android does not -- a phone turned on
 --- its side keeps handing out images of the old shape, which the compositor squeezes into the
 --- new one.
----@param event winit.Event
+---@param event wonderland.Event
 function RenderPlugin:event(event)
 	if event.name ~= "unmap" and event.name ~= "map" and event.name ~= "resize" then
 		return nil
@@ -154,8 +150,7 @@ function RenderPlugin:event(event)
 		ctx.surfaceLost = true
 	elseif event.name == "resize" then
 		local swapchain = ctx.swapchain
-		if swapchain ~= nil and not ctx.surfaceLost
-			and (swapchain.width ~= event.window.width or swapchain.height ~= event.window.height) then
+		if swapchain ~= nil and not ctx.surfaceLost and (swapchain.width ~= event.window.width or swapchain.height ~= event.window.height) then
 			self:resize(ctx)
 		end
 	elseif event.name == "map" and ctx.surfaceLost then
@@ -168,20 +163,22 @@ function RenderPlugin:event(event)
 end
 
 ---@class wonderland.plugin.Render.Options
----@field presentMode string? # "fifo" waits for the display, "immediate" does not
+---@field presentMode hood.PresentMode? # "fifo" waits for the display, "immediate" does not
 
----@param windowPlugin wonderland.plugin.Window
+---@param windowPlugin wonderland.plugin.Window<unknown>
 ---@param opts wonderland.plugin.Render.Options?
----@return wonderland.plugin.Render
+---@return wonderland.plugin.Render<unknown>
 function RenderPlugin.new(windowPlugin, opts)
+	---@type hood.PresentMode
+	local presentMode = (opts and opts.presentMode) or "fifo"
+
 	return setmetatable({
 		contexts = {},
 		targets = {},
 		windowPlugin = windowPlugin,
-
 		-- Frames are waited for by the display unless an app says otherwise: a redraw that
 		-- is not waited for is a render loop, and a render loop takes the machine with it.
-		presentMode = (opts and opts.presentMode) or "fifo",
+		presentMode = presentMode
 	}, RenderPlugin)
 end
 
@@ -226,8 +223,10 @@ function RenderPlugin:setRenderData(window, batch)
 	ctx.instanceBytes = instanceSize
 	ctx.version = ctx.version + 1
 
-	local quadRuns = ctx.quadRuns --[[@as ffi.cdata*]]
-	ffi.copy(quadRuns, batch.runs, batch.runCount * QuadBatch.RUN_NUMBERS * ffi.sizeof("uint32_t"))
+	if batch.runCount > 0 then
+		local quadRuns = assert(ctx.quadRuns)
+		ffi.copy(quadRuns, batch.runs, batch.runCount * QuadBatch.RUN_NUMBERS * ffi.sizeof("uint32_t"))
+	end
 
 	ctx.runCount = batch.runCount
 	ctx.quads = batch.quads
@@ -258,7 +257,7 @@ function RenderPlugin:upload(ctx)
 				size = ffi.sizeof("wl_corner") * QuadBatch.CORNERS,
 				usages = { "VERTEX", "COPY_DST" },
 				mapped = true
-			}),
+			})
 		}
 		ctx.frames[slot] = frame
 	end
@@ -281,10 +280,9 @@ function RenderPlugin:upload(ctx)
 			frame.instanceCapacity = ctx.instanceCapacity
 		end
 
-		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances,
-			nil, ctx.instanceCapacity)
+		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances, nil)
 		device.queue:writeBuffer(frame.corner, ffi.sizeof("wl_corner") * QuadBatch.CORNERS,
-			ctx.corners, nil, ffi.sizeof("wl_corner") * QuadBatch.CORNERS)
+			ctx.corners, nil)
 		frame.version = ctx.version
 	end
 
@@ -320,12 +318,12 @@ function RenderPlugin:register(window)
 	local windowCtx = self.windowPlugin:getContext(window)
 	assert(windowCtx, "Window context not found for render plugin")
 
-	local swapchain = windowCtx.surface:configure(self:getDevice(), {
+	local swapchain = assert(windowCtx.surface):configure(self:getDevice(), {
 		presentMode = self.presentMode,
 		preferredFormats = SURFACE_FORMATS,
 	}) --[[@as hood.Swapchain?]]
 
-	return (self.createContext --[[@as fun(self: wonderland.plugin.Render, window: wonderland.RenderWindow, swapchain: hood.Swapchain?): wonderland.plugin.Render.Context]])(self, window, swapchain)
+	return self:createContext(window, swapchain)
 end
 
 --- A picture of somebody else's, shown by a screen: a texture another renderer drew -- one built
@@ -370,10 +368,10 @@ end
 --- A shader of an app's own compiles its pipeline against whichever it asked for: see `surface.format`.
 ---@param width number
 ---@param height number
----@param opts { format: string?, draw: fun(encoder: hood.CommandEncoder, view: hood.TextureView, width: number, height: number)? }?
+---@param opts { format: hood.TextureFormat?, draw: fun(encoder: hood.CommandEncoder, view: hood.TextureView, width: number, height: number)? }?
 ---@return wonderland.Surface
 function RenderPlugin:target(width, height, opts)
-	local surface = assert(self.sharedResources).textureManager:renderTarget(width, height, opts)
+	local surface = assert(self.sharedResources).textureManager:renderTarget(width, height, opts and { format = opts.format } or nil)
 	local draw = opts ~= nil and opts.draw or nil
 
 	if draw ~= nil then
@@ -407,7 +405,7 @@ end
 ---@return hood.Device
 function RenderPlugin:getDevice()
 	if self.device == nil then
-		local adapter = self.windowPlugin.instance:requestAdapter({ powerPreference = "high-performance" })
+		local adapter = assert(self.windowPlugin.instance:requestAdapter({ powerPreference = "high-performance" }))
 
 		self.device = adapter:requestDevice()
 	end
@@ -420,7 +418,7 @@ end
 ---@param window wonderland.RenderWindow
 ---@return wonderland.plugin.Render.Context
 function RenderPlugin:registerHeadless(window)
-	return (self.createContext --[[@as fun(self: wonderland.plugin.Render, window: wonderland.RenderWindow, swapchain: hood.Swapchain?): wonderland.plugin.Render.Context]])(self, window, nil)
+	return self:createContext(window, nil)
 end
 
 ---@param window wonderland.RenderWindow
@@ -477,13 +475,14 @@ function RenderPlugin:createContext(window, swapchain)
 
 	local quadLayout = assert(self.sharedResources).textureManager.layout
 
-	-- hood does not expose the swapchain format to the language server, and a headless
-	-- context has no swapchain: it draws into an rgba8unorm texture.
+	-- A headless context has no swapchain: it draws into an rgba8unorm texture.
+	---@type hood.TextureFormat
 	local targetFormat = "rgba8unorm"
 	if swapchain then
-		targetFormat = (swapchain --[[@as { format: string }]]).format
+		targetFormat = swapchain.format
 	end
 
+	---@type hood.PipelineDescriptor
 	local descriptor = ({
 		layout = quadLayout,
 		vertex = {
@@ -492,19 +491,10 @@ function RenderPlugin:createContext(window, swapchain)
 		},
 		fragment = {
 			module = { type = shaderType, source = require("wonderland.shaders.main.frag." .. shaderExt) },
-			targets = {
-				{
-					blend = "alpha-blending",
-					writeMask = hood.ColorWrites.All,
-					format = targetFormat
-				}
-			}
+			targets = { { blend = "alpha-blending", writeMask = hood.ColorWrites.All, format = targetFormat } }
 		},
-		depthStencil = {
-			depthWriteEnabled = true,
-			depthCompare = "less-equal",
-		}
-	}) --[[@as hood.PipelineDescriptor]]
+		depthStencil = { format = "depth24plus", depthWriteEnabled = true, depthCompare = "less-equal" }
+	})
 
 	-- Which depth format this device draws with, worked out once by making the pipeline with the
 	-- first one it accepts: a driver that cannot draw a format refuses the pipeline that names
@@ -516,12 +506,14 @@ function RenderPlugin:createContext(window, swapchain)
 
 	local device = self:getDevice()
 
+	local depthStencil = assert(descriptor.depthStencil)
+
 	if depthFormat ~= nil then
-		descriptor.depthStencil.format = depthFormat
+		depthStencil.format = depthFormat
 		quadPipeline = device:createPipeline(descriptor)
 	else
 		for _, candidate in ipairs(DEPTH_FORMATS) do
-			descriptor.depthStencil.format = candidate
+			depthStencil.format = candidate
 
 			local ok, made = pcall(device.createPipeline, device, descriptor)
 
@@ -542,7 +534,6 @@ function RenderPlugin:createContext(window, swapchain)
 	local depthWidth, depthHeight = window.width, window.height
 
 	if swapchain then
-		---@diagnostic disable-next-line: undefined-field
 		depthWidth, depthHeight = swapchain.width, swapchain.height
 	end
 
@@ -550,7 +541,7 @@ function RenderPlugin:createContext(window, swapchain)
 		extents = { dim = "2d", width = depthWidth, height = depthHeight, count = 1 },
 		format = assert(depthFormat),
 		usages = { "RENDER_ATTACHMENT" }
-	}) --[[@as hood.PipelineDescriptor]]
+	})
 
 	local ctx = {
 		window = window,
@@ -571,7 +562,7 @@ function RenderPlugin:createContext(window, swapchain)
 		depthBuffer = depthBuffer,
 		depthBufferView = depthBuffer:createView({}),
 		targetWidth = window.width,
-		targetHeight = window.height,
+		targetHeight = window.height
 	} --[[@as wonderland.plugin.Render.Context]]
 
 	self.contexts[window] = ctx
@@ -583,7 +574,9 @@ end
 ---@param window wonderland.RenderWindow
 ---@return wonderland.plugin.Render.Context
 function RenderPlugin:getContext(window)
-	return self.contexts[window]
+	local ctx = self.contexts[window]
+	if ctx == nil then error("the window has no render context") end
+	return ctx
 end
 
 local bytePointer = ffi.typeof("const uint8_t*")
@@ -628,12 +621,7 @@ function RenderPlugin:ensureCapture(ctx)
 	})
 
 	---@type wonderland.plugin.Render.Capture
-	capture = {
-		texture = texture,
-		view = texture:createView({}),
-		width = width,
-		height = height
-	}
+	capture = { texture = texture, view = texture:createView({}), width = width, height = height }
 
 	ctx.capture = capture
 	-- The shapes of the copy are made again: they name the buffer, which this capture may not
@@ -669,10 +657,7 @@ end
 ---@return hood.Buffer
 function RenderPlugin:ensureReadback(capture)
 	if capture.buffer == nil then
-		capture.buffer = self:getDevice():createBuffer({
-			size = capture.width * capture.height * 4,
-			usages = { "MAP_READ" }
-		})
+		capture.buffer = self:getDevice():createBuffer({ size = capture.width * capture.height * 4, usages = { "MAP_READ" } })
 	end
 
 	return capture.buffer
@@ -725,9 +710,7 @@ local function drawRuns(self, ctx, encoder, frame)
 		local texture = runs[at + QuadBatch.RUN_TEXTURE]
 		local first = runs[at + QuadBatch.RUN_FIRST]
 		-- Where this run ends: the quad the next one starts at, or the end of the frame.
-		local after = run + 1 < count
-				and runs[at + QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST]
-			or ctx.quads
+		local after = run + 1 < count and runs[at + QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST] or ctx.quads
 
 		encoder:setBindGroup(0, manager:bindGroup(texture))
 		encoder:setVertexBuffer(1, assert(frame.instance), first * QuadBatch.INSTANCE_SIZE)
@@ -766,16 +749,8 @@ function RenderPlugin:recordFrame(ctx, encoder, target, width, height, depthView
 
 	if pass == nil then
 		pass = {
-			colorAttachments = {
-				{
-					op = { type = "clear", color = ctx.clear },
-					texture = target
-				}
-			},
-			depthStencilAttachment = {
-				op = { type = "clear", depth = 1 },
-				texture = depthView or ctx.depthBufferView
-			}
+			colorAttachments = { { op = { type = "clear", color = ctx.clear }, texture = target } },
+			depthStencilAttachment = { op = { type = "clear", depth = 1 }, texture = depthView or ctx.depthBufferView }
 		} --[[@as hood.RenderPassDescriptor]]
 		ctx.pass = pass
 	else
@@ -872,7 +847,7 @@ function RenderPlugin:retarget(window)
 		return true
 	end
 
-	local texture = ctx.swapchain:getCurrentTexture()
+	local texture = assert(ctx.swapchain):getCurrentTexture()
 
 	if not texture then
 		-- A window that is minimized, or one being dragged, has no size for a swapchain to be
@@ -886,7 +861,7 @@ function RenderPlugin:retarget(window)
 			return false
 		end
 
-		texture = ctx.swapchain:getCurrentTexture()
+		texture = assert(ctx.swapchain):getCurrentTexture()
 	end
 
 	if not texture then
@@ -934,9 +909,9 @@ function RenderPlugin:resize(ctx)
 	ctx.target, ctx.targetView = nil, nil
 
 	local windowCtx = assert(self.windowPlugin:getContext(ctx.window))
-	local swapchain = windowCtx.surface:configure(self:getDevice(), {
+	local swapchain = assert(windowCtx.surface):configure(self:getDevice(), {
 		presentMode = self.presentMode,
-		preferredFormats = SURFACE_FORMATS,
+		preferredFormats = SURFACE_FORMATS
 	}, ctx.swapchain)
 	---@cast swapchain hood.Swapchain?
 
@@ -1045,20 +1020,21 @@ function RenderPlugin:recordCopy(ctx, encoder)
 
 	-- The shapes of the copy are kept with the capture rather than made for every screenshot, the
 	-- same reason the pass's are.
+	---@type { source: hood.ImageCopyTexture, target: hood.ImageCopyBuffer, size: hood.Extent3D }?
 	local copy = ctx.copyDescriptor
 
 	if copy == nil then
 		copy = {
 			source = { texture = capture.texture },
 			target = { buffer = buffer, bytesPerRow = capture.width * 4 },
-			size = { width = capture.width, height = capture.height },
+			size = { width = capture.width, height = capture.height }
 		}
 		ctx.copyDescriptor = copy
 	else
 		copy.source.texture = capture.texture
 		copy.target.buffer = buffer
 		copy.target.bytesPerRow = capture.width * 4
-		copy.size.width, copy.size.height = capture.width, capture.height
+		copy.size = { width = capture.width, height = capture.height }
 	end
 
 	encoder:copyTextureToBuffer(copy.source, copy.target, copy.size)

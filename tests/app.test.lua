@@ -5,23 +5,32 @@
 local test = require("lde-test")
 local wonderland = require("wonderland")
 
---- The handler the event loop hands an event over with, so an event can be sent by hand.
----@return winit.EventManager, { mode: string? }
-local function handler()
-	local seen = {}
-
-	return {
-		setMode = function(_, mode) seen.mode = mode end,
-		exit = function() end,
-		close = function() end,
-	}, seen
+---@generic T
+---@param list T[]?
+---@param index number
+---@return T
+local function itemAt(list, index)
+	local value = list ~= nil and list[index] or nil
+	if value == nil then error("missing item at " .. tostring(index)) end
+	return value
 end
 
----@param name string?
----@return winit.Event
-local function anEvent(name)
-	---@type winit.Event
-	return { name = name or "resize" }
+--- The handler the event loop hands an event over with, so an event can be sent by hand.
+---@return winit.EventManager, { mode: winit.EventLoopMode? }
+local function handler()
+	---@type { mode: winit.EventLoopMode? }
+	local seen = {}
+
+	---@type winit.EventManager
+	local manager = {
+		setMode = function(_, mode) seen.mode = mode end,
+		setTimeout = function() end,
+		exit = function() end,
+		close = function() end,
+		requestRedraw = function() end,
+	}
+
+	return manager, seen
 end
 
 --- A window nothing is drawn in: these tests are about what a message does, not about what it
@@ -33,23 +42,63 @@ local function aWindow()
 	return window
 end
 
+---@param name "resize"|"keyPress"?
+---@return winit.Event
+local function anEvent(name)
+	local window = aWindow()
+
+	if name == "keyPress" then
+		return {
+			name = "keyPress",
+			window = window,
+			key = "a",
+			modifiers = { shift = false, lock = false, ctrl = false, alt = false, super = false },
+		}
+	end
+
+	return { name = "resize", window = window }
+end
+
+--- A view's window and assets: the default view reads neither, so these are the smallest
+--- typed stand-ins that satisfy the surface an app view is handed.
+---@return wonderland.RenderWindow, wonderland.App.Assets
+local function aViewSurface()
+	local window = { width = 0, height = 0 }
+	local assets = {
+		image = function(_, _)
+			return nil
+		end,
+		gif = function(_, _)
+			error("this test's view has no gif")
+		end,
+		stream = function(_, _)
+			error("this test's view has no stream")
+		end,
+	}
+
+	return window, assets
+end
+
 --- A plugin of the smallest kind there is: it remembers the app it was added to, and answers
 --- every event with the message it was made with.
 ---@param name string
----@param message any
+---@param message unknown
 ---@return wonderland.Plugin, { app: wonderland.App?, event: string? }
 local function plugin(name, message)
+	---@type { app: wonderland.App?, event: string? }
 	local taken = {}
 
-	return {
+	---@type wonderland.Plugin
+	local built = {
 		name = name,
 		build = function(_, app) taken.app = app end,
 		event = function(_, event)
-			---@cast event winit.Event
 			taken.event = event.name
 			return message
 		end,
-	}, taken
+	}
+
+	return built, taken
 end
 
 test.it("an app keeps its own state, which is what its class names", function()
@@ -77,6 +126,7 @@ test.it("two apps are two apps: each has its own state, plugins and window", fun
 
 	---@class FirstApp: wonderland.App
 	---@field clicks number
+	---@field press fun(self: FirstApp)
 	local first = wonderland.app("first")
 
 	function first:init()
@@ -89,6 +139,7 @@ test.it("two apps are two apps: each has its own state, plugins and window", fun
 
 	---@class SecondApp: wonderland.App
 	---@field clicks number
+	---@field press fun(self: SecondApp)
 	local second = wonderland.app("second")
 
 	function second:init()
@@ -121,12 +172,12 @@ test.it("the plugins a screen needs are installed by setup, in the order they ha
 	local app = wonderland.app():setup()
 
 	test.equal(#app.plugins, 5)
-	test.equal(app.plugins[1].name, "window")
-	test.equal(app.plugins[2].name, "render")
-	test.equal(app.plugins[3].name, "text")
-	test.equal(app.plugins[4].name, "layout")
-	test.equal(app.plugins[5].name, "ui")
-	test.equal(app:getPlugin("ui"), app.plugins[5])
+	test.equal(itemAt(app.plugins, 1).name, "window")
+	test.equal(itemAt(app.plugins, 2).name, "render")
+	test.equal(itemAt(app.plugins, 3).name, "text")
+	test.equal(itemAt(app.plugins, 4).name, "layout")
+	test.equal(itemAt(app.plugins, 5).name, "ui")
+	test.equal(app:getPlugin("ui"), itemAt(app.plugins, 5))
 	test.equal(app:getPlugin("nothing"), nil, "and one that is not there is nothing")
 end)
 
@@ -183,10 +234,11 @@ test.it("an event goes down the plugins in order, and the first message is the o
 end)
 
 test.it("the app's own event is handed what the plugins did not claim", function()
+	---@class EventApp: wonderland.App<string>
 	local app = wonderland.app()
 	local asked, seen = {}, {}
 
-	app.event = function(_, event)
+	app.event = function(_, event, _handler)
 		---@cast event winit.Event
 		seen[#seen + 1] = event.name
 		return "mine"
@@ -233,8 +285,8 @@ end)
 test.it("a view is empty until the app says what it looks like", function()
 	local app = wonderland.app():setup(nil)
 
-	---@diagnostic disable-next-line: param-type-mismatch
-	test.equal(app:view(nil, nil).childCount, 0)
+	local window, assets = aViewSurface()
+	test.equal(app:view(window, assets).childCount, 0)
 end)
 
 -- What the loop does when a window it knows about owes a frame: it takes what is queued and draws
@@ -246,15 +298,32 @@ test.it("a window that is not on screen is not one the loop waits on", function(
 
 	-- The one window the loop knows about: it is owed a frame, and whether it is on screen is what
 	-- decides whether that frame is the loop's to draw.
-	local window = { width = 10, height = 10, shouldRedraw = true, visible = false }
-	local loop = { windows = { window }, register = function() end }
+	local window = aWindow()
+	window.width, window.height = 10, 10
+	window.shouldRedraw, window.visible = true, false
+
 	local callback = nil ---@type winit.EventHandler?
 	local mode = nil ---@type winit.EventLoopMode?
+
+	local loop = { windows = { one = window } }
+
+	---@param self winit.EventLoop
+	---@param given winit.Window
+	loop.register = function(self, given) end
+
+	---@param self winit.EventLoop
+	---@param given winit.Window
+	loop.close = function(self, given) end
 
 	---@param given winit.EventHandler
 	loop.run = function(_, given)
 		callback = given
 	end
+
+	loop.new = function() return loop end
+
+	---@type winit.EventLoop
+	local typedLoop = loop
 
 	local loopNew = winit.EventLoop.new
 	local fromEventLoop = winit.Window.fromEventLoop
@@ -262,10 +331,19 @@ test.it("a window that is not on screen is not one the loop waits on", function(
 
 	-- The plugins are the real ones: what is stubbed is the window they draw in and the loop that
 	-- asks about it, which is the part a test has no display for.
+	local clipboard = {
+		setText = function() end,
+		getText = function() end,
+		clear = function() end,
+	}
+
+	---@type winit.Clipboard
+	local typedClipboard = clipboard
+
 	---@diagnostic disable-next-line: inject-field
-	winit.EventLoop.new = function() return loop end
-	winit.Window.fromEventLoop = function() return window end
-	winit.Clipboard.new = function() return {} end
+	winit.EventLoop.new = function() return typedLoop end
+	winit.Window.fromEventLoop = function(_) return window end
+	winit.Clipboard.new = function() return typedClipboard end
 
 	local ok, err = pcall(function()
 		wonderland.app():run()

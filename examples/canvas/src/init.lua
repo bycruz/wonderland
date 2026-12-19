@@ -17,7 +17,9 @@ local TITLE = sty():fg("#f2f5fa"):text("2xl")
 local HINT = sty():fg("#7d8798"):text("sm")
 local PANEL = sty():size(900, 420):bg("#0d1018"):radius(16):shadow(0, 14, 34, "#000000b0")
 
----@class CanvasApp: wonderland.App
+---@alias CanvasApp.Message "mode"
+
+---@class CanvasApp: wonderland.App<CanvasApp.Message>
 ---@field effect Effect
 ---@field last number
 local App = wonderland.app("Wonderland canvas")
