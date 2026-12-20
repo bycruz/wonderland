@@ -257,6 +257,90 @@ function QuadBatch:reset()
 	self.texture = nil
 end
 
+--- Appends quads that were built already, keeping their draw order, and the runs they sample.
+---
+--- The stored run offsets are relative to the first appended quad and are rebased onto where this
+--- batch is now. A run whose picture is the one the batch is already drawing continues that run
+--- rather than opening one, so a frame drawn with copied quads has the runs it would have had.
+---@param instances ffi.ptr<wl_instance> # The quads to append
+---@param quads number
+---@param runs ffi.ptr<ffi.uint32_t> # Their runs, a texture and a first quad each
+---@param runCount number
+function QuadBatch:append(instances, quads, runs, runCount)
+	if quads <= 0 then
+		return
+	end
+
+	local at = self.quads
+
+	if at + quads > self.capacity then
+		self:reserve(at + quads)
+	end
+
+	ffi.copy(self.instances + at, instances, quads * INSTANCE_SIZE)
+
+	local texture = self.texture
+	local runAt = self.runCount * RUN_NUMBERS
+
+	for run = 0, runCount - 1 do
+		local src = run * RUN_NUMBERS
+		local sampled = runs[src + RUN_TEXTURE]
+
+		if sampled ~= texture then
+			self.runs[runAt + RUN_TEXTURE] = sampled
+			self.runs[runAt + RUN_FIRST] = runs[src + RUN_FIRST] + at
+			runAt = runAt + RUN_NUMBERS
+			self.runCount = self.runCount + 1
+			texture = sampled
+		end
+	end
+
+	self.texture = texture
+	self.quads = at + quads
+end
+
+--- Copies the quads and runs written since `startQuad` and `startRun` into a stored buffer.
+---
+--- The first stored run is the one the batch was already drawing if the first copied quad joined
+--- it, and its offset is nought either way: what is stored is the run order of this slice alone,
+--- which `append` puts back at wherever the slice lands. What is returned is how many quads and
+--- runs were stored.
+---@param instances ffi.ptr<wl_instance> # Room for `self.quads - startQuad` quads
+---@param runs ffi.ptr<ffi.uint32_t> # Room for as many runs, two numbers each
+---@param startQuad number
+---@param startRun number
+---@return number quads
+---@return number runCount
+function QuadBatch:save(instances, runs, startQuad, startRun)
+	local quads = self.quads - startQuad
+
+	if quads <= 0 then
+		return 0, 0
+	end
+
+	ffi.copy(instances, self.instances + startQuad, quads * INSTANCE_SIZE)
+
+	local firstRun = startRun
+
+	if firstRun > 0 and (firstRun == self.runCount
+		or self.runs[firstRun * RUN_NUMBERS + RUN_FIRST] > startQuad) then
+		firstRun = firstRun - 1
+	end
+
+	local count = self.runCount - firstRun
+	local dst = 0
+
+	for run = 0, count - 1 do
+		local src = (firstRun + run) * RUN_NUMBERS
+
+		runs[dst + RUN_TEXTURE] = self.runs[src + RUN_TEXTURE]
+		runs[dst + RUN_FIRST] = run == 0 and 0 or self.runs[src + RUN_FIRST] - startQuad
+		dst = dst + RUN_NUMBERS
+	end
+
+	return quads, count
+end
+
 --- Throws away the quads past a point, and the runs that were only theirs: a frame is drawn
 --- again with the caret taken out, and what is left of it is what the gpu is given.
 ---@param quads number

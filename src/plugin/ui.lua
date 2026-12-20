@@ -8,10 +8,141 @@ local style = require("wonderland.style")
 local wonderlandElement = require("wonderland.element")
 local time = require("wonderland.time")
 
+-- The layout module is where the node and bar structs and `memcmp` are declared, and the quad
+-- cache copies those structs before the walk reads them.
+assert(require("wonderland.layout"))
+
 -- The element arena, read by the node's index into it: what a caret is for, and what has been
 -- typed into the field it belongs to.
 local pointers, strings = wonderlandElement.pointers, wonderlandElement.strings
 local handlers = wonderlandElement.handlers
+
+-- A subtree of small enough a size to be worth remembering is walked once and copied again while
+-- its content and the context it is drawn in are the same: a frame that only changes one card of a
+-- list does not draw the rest of the list again. The bounds keep the cache from remembering a whole
+-- page as one entry -- which would miss on any change at all -- and from remembering single boxes,
+-- which are cheaper to draw than to check.
+local CACHE_MIN_NODES = 8
+local CACHE_MAX_NODES = 128
+
+local NODE_SIZE = assert(ffi.sizeof("wl_node"))
+local BAR_SIZE = assert(ffi.sizeof("wl_bar"))
+local DOUBLE_SIZE = assert(ffi.sizeof("double"))
+assert(NODE_SIZE % 4 == 0, "a node is not four bytes wide")
+local NODE_WORDS = NODE_SIZE / 4
+
+---@param name string
+---@return number
+local function nodeWord(name)
+	local offset = assert(ffi.offsetof("wl_node", name))
+	assert(offset % 4 == 0, "a node field is not four byte aligned: " .. name)
+	return offset / 4
+end
+
+-- The fields of a node that are indices into something rebuilt every frame: they say where the node
+-- sits in this frame's arrays rather than what it draws, so they are zeroed before a subtree is
+-- compared. What a node draws is the rest of its bytes.
+local FIRST_CHILD_WORD = nodeWord("firstChild")
+local ELEMENT_WORD = nodeWord("element")
+local RUN_WORD = nodeWord("run")
+local STYLE_WORD = nodeWord("style")
+
+-- The context a subtree is drawn in, in one fixed block before its nodes: the origin the walk
+-- passes down, the clip and its rounded box, and the size of the frame the quad coordinates are
+-- normalised against. All doubles, so the block and the nodes copied after it compare as bytes.
+local KEY_HEADER_DOUBLES = 16
+local KEY_HEADER_SIZE = KEY_HEADER_DOUBLES * DOUBLE_SIZE
+local KEY_X, KEY_Y, KEY_Z = 0, 1, 2
+local KEY_CLIP_LEFT, KEY_CLIP_TOP, KEY_CLIP_RIGHT, KEY_CLIP_BOTTOM = 3, 4, 5, 6
+local KEY_CLIP_RADIUS = 7
+local KEY_CLIP_BOX_LEFT, KEY_CLIP_BOX_TOP, KEY_CLIP_BOX_RIGHT, KEY_CLIP_BOX_BOTTOM = 8, 9, 10, 11
+local KEY_WIDTH, KEY_HEIGHT, KEY_NODES, KEY_FLAGS = 12, 13, 14, 15
+
+-- What marks a hash a node was last offered and found not cacheable is outside the range a hash of
+-- four bytes can hold, which is what lets the last-seen table say so without another array.
+local HASH_BLOCKED = 4294967296
+
+---@class wonderland.plugin.UI.QuadCache.Entry
+---@field state number # 0 free, 1 waiting for its subtree to finish, 2 in a bucket
+---@field used number # The walk it was last hit or stored in
+---@field hash number
+---@field bucketNext wonderland.plugin.UI.QuadCache.Entry?
+---@field bucketPrev wonderland.plugin.UI.QuadCache.Entry?
+---@field freeNext wonderland.plugin.UI.QuadCache.Entry?
+---@field key ffi.ptr<ffi.uint8_t>?
+---@field keyLen number
+---@field keyCapacity number
+---@field nodeCount number
+---@field instances ffi.ptr<wl_instance>?
+---@field runs ffi.ptr<ffi.uint32_t>?
+---@field capacity number # quads the buffers hold
+---@field quads number
+---@field runCount number
+
+---@class wonderland.plugin.UI.QuadCache
+---@field enabled boolean
+---@field frame number
+---@field buckets table<number, wonderland.plugin.UI.QuadCache.Entry>
+---@field entries wonderland.plugin.UI.QuadCache.Entry[]
+---@field free wonderland.plugin.UI.QuadCache.Entry?
+---@field lastHash ffi.ptr<ffi.double> # Per node: the hash it was last offered, with a blocked mark
+---@field lastHashCapacity number
+---@field sizes ffi.ptr<ffi.uint32_t> # Per node: how many nodes its subtree has
+---@field sizesCapacity number
+---@field header ffi.ptr<ffi.double>
+---@field scratch ffi.ptr<ffi.uint8_t>
+---@field scratchWords ffi.ptr<ffi.uint32_t>
+---@field scratchCapacity number
+---@field scrollCount number # How many scrolling boxes were found in the last frame
+---@field scrollIndices number[] # Their node indices
+---@field scrollValues number[] # And how far each was scrolled
+---@field freeCount number # Entries on the free list
+
+---@return wonderland.plugin.UI.QuadCache
+local function newQuadCache()
+	local scratch = ffi.new("uint8_t[?]", 4096)
+
+	return {
+		enabled = os.getenv("WL_QUAD_CACHE") ~= "0",
+		frame = 0,
+		buckets = {},
+		entries = {},
+		free = nil,
+		lastHash = ffi.new("double[?]", 16),
+		lastHashCapacity = 16,
+		sizes = ffi.new("uint32_t[?]", 16),
+		sizesCapacity = 16,
+		header = ffi.new("double[16]"),
+		scratch = scratch,
+		scratchWords = ffi.cast("uint32_t*", scratch + KEY_HEADER_SIZE),
+		scratchCapacity = 4096,
+		scrollCount = 0,
+		scrollIndices = {},
+		scrollValues = {},
+		freeCount = 0,
+	}
+end
+
+---@return wonderland.plugin.UI.QuadCache.Entry
+local function newCacheEntry()
+	return {
+		state = 0,
+		used = 0,
+		hash = 0,
+		bucketNext = nil,
+		bucketPrev = nil,
+		freeNext = nil,
+		key = nil,
+		keyLen = 0,
+		keyCapacity = 0,
+		nodeCount = 0,
+		instances = nil,
+		runs = nil,
+		capacity = 0,
+		quads = 0,
+		runCount = 0,
+	}
+end
 
 -- The picture a shape of a canvas is drawn with, which is the one a box with no picture of its own
 -- is drawn with: a white pixel, so what a shape comes to is the colour it was given.
@@ -72,6 +203,7 @@ local now = time.now
 ---@field canvas wonderland.Canvas
 ---@field tickers wonderland.plugin.UI.Ticker[] # What the app asked to be called back on
 ---@field frameClip wonderland.plugin.UI.Clip? # The clip of a frame being walked: see `UI:walk`
+---@field quadCache wonderland.plugin.UI.QuadCache # The quads of subtrees remembered between frames
 ---@field frame (fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow))?
 ---@field present fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow)
 ---@field requestRedraw fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)
@@ -116,6 +248,7 @@ function UI.new(layoutPlugin, renderPlugin)
 	renderPlugin = renderPlugin --[[@as wonderland.plugin.Render<Message>]],
 	batch = QuadBatch.new(),
 	canvas = Canvas.new(),
+	quadCache = newQuadCache(),
 	tickers = {},
 	frameInterval = FRAME_INTERVAL,
 	caretBlink = CARET_BLINK,
@@ -1297,6 +1430,520 @@ local function walkStackReserve(nodes)
 	walkStackSize = size
 end
 
+---@type wonderland.plugin.UI.QuadCache?
+local walkCache
+local walkCacheOn = false
+---@type ffi.ptr<ffi.uint32_t>
+local walkNodeWords
+
+-- The subtree cache is checked for nodes whose subtree is within the remembered range; these are
+-- the entries waiting for their subtree to finish being walked so their quads can be stored. They
+-- are a stack because a subtree that misses may contain another one that misses.
+local pendingCount = 0
+---@type wonderland.plugin.UI.QuadCache.Entry[]
+local pendingEntries = {}
+---@type number[]
+local pendingRoots = {}
+---@type number[]
+local pendingStartQuad = {}
+---@type number[]
+local pendingStartRun = {}
+
+---@param cache wonderland.plugin.UI.QuadCache
+---@param bytes number
+local function cacheReserveScratch(cache, bytes)
+	if bytes <= cache.scratchCapacity then
+		return
+	end
+
+	local capacity = cache.scratchCapacity
+
+	while capacity < bytes do
+		capacity = capacity * 2
+	end
+
+	local scratch = ffi.new("uint8_t[?]", capacity)
+
+	cache.scratch = scratch
+	cache.scratchWords = ffi.cast("uint32_t*", scratch + KEY_HEADER_SIZE)
+	cache.scratchCapacity = capacity
+end
+
+---@param cache wonderland.plugin.UI.QuadCache
+---@param nodes number
+local function cacheReserveSizes(cache, nodes)
+	if nodes <= cache.sizesCapacity then
+		return
+	end
+
+	local capacity = cache.sizesCapacity
+
+	while capacity < nodes do
+		capacity = capacity * 2
+	end
+
+	cache.sizes = ffi.new("uint32_t[?]", capacity)
+	cache.sizesCapacity = capacity
+end
+
+---@param cache wonderland.plugin.UI.QuadCache
+---@param nodes number
+local function cacheReserveLastHash(cache, nodes)
+	if nodes <= cache.lastHashCapacity then
+		return
+	end
+
+	local capacity = cache.lastHashCapacity
+
+	while capacity < nodes do
+		capacity = capacity * 2
+	end
+
+	local lastHash = ffi.new("double[?]", capacity)
+
+	ffi.copy(lastHash, cache.lastHash, cache.lastHashCapacity * DOUBLE_SIZE)
+	cache.lastHash = lastHash
+	cache.lastHashCapacity = capacity
+end
+
+--- The node count of every node's subtree: nodes are built depth first, so a subtree's nodes lie in
+--- one contiguous run starting at the node itself, and its size is one plus its children's sizes.
+--- Worked out back to front because every child has a larger index than its parent.
+---@param screen wonderland.Layout.Screen
+---@param sizes ffi.ptr<ffi.uint32_t>
+---@param cache wonderland.plugin.UI.QuadCache
+local function walkSubtreeSizes(screen, sizes, cache)
+	local refs, childIndices = screen.refs, screen.childIndices
+	local scrollCount = 0
+	local scrollIndices, scrollValues = cache.scrollIndices, cache.scrollValues
+
+	for index = screen.count, 1, -1 do
+		local node = refs[index]
+		if node == nil then error("a node being sized is missing") end
+
+		local total = 1
+		local first = node.firstChild
+		local children = node.childCount
+
+		for at = 0, children - 1 do
+			total = total + sizes[childIndices[first + at - 1]]
+		end
+
+		sizes[index] = total
+
+		if node.scrolls ~= 0 then
+			scrollCount = scrollCount + 1
+			scrollIndices[scrollCount] = index
+			scrollValues[scrollCount] = node.scroll
+		end
+	end
+
+	cache.scrollCount = scrollCount
+end
+
+-- A cheap hash to find which entries could match: it does not have to distinguish every content,
+-- because a candidate is confirmed against the stored bytes before it is reused. It has to change
+-- with the things a subtree is drawn from often enough that a scrolling page finds no entry for
+-- the place it moved to rather than comparing against one every frame.
+---@param index number
+---@param x number
+---@param y number
+---@param z number
+---@param clip wonderland.plugin.UI.Clip
+---@param count number
+---@return number
+local function cacheHash(index, x, y, z, clip, count)
+	local node = walkScreen --[[@as wonderland.Layout.Screen]].refs[index]
+	if node == nil then error("a node being hashed is missing") end
+
+	local h = 0x9e3779b9
+	local radius = clip.radius
+	local clipRadius = radius ~= nil and radius > 0 and radius or 0
+
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(x * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(y * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(z))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(clip.left * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(clip.top * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(clip.right * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(clip.bottom * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(clipRadius * 64))
+
+	if clipRadius > 0 then
+		h = bit.bxor(bit.rol(h, 5), bit.tobit((clip.boxLeft or clip.left) * 64))
+		h = bit.bxor(bit.rol(h, 5), bit.tobit((clip.boxTop or clip.top) * 64))
+		h = bit.bxor(bit.rol(h, 5), bit.tobit((clip.boxRight or clip.right) * 64))
+		h = bit.bxor(bit.rol(h, 5), bit.tobit((clip.boxBottom or clip.bottom) * 64))
+	end
+
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(walkWidth * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(walkHeight * 64))
+	h = bit.bxor(bit.rol(h, 5), count)
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.x * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.y * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.width * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.height * 64))
+	h = bit.bxor(bit.rol(h, 5), node.childCount)
+	h = bit.bxor(bit.rol(h, 5), node.visible)
+	h = bit.bxor(bit.rol(h, 5), node.paint)
+	h = bit.bxor(bit.rol(h, 5), node.zIndex)
+	h = bit.bxor(bit.rol(h, 5), node.scrolls)
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.scroll * 64))
+	h = bit.bxor(bit.rol(h, 5), node.bgR)
+	h = bit.bxor(bit.rol(h, 5), node.bgG)
+	h = bit.bxor(bit.rol(h, 5), node.bgB)
+	h = bit.bxor(bit.rol(h, 5), node.bgA)
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.texture))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.runId))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.font))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.styleFlags))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.radius * 64))
+	h = bit.bxor(bit.rol(h, 5), node.shadowA)
+	h = bit.bxor(bit.rol(h, 5), node.borderA)
+	h = bit.bxor(bit.rol(h, 5), node.fgA)
+
+	return bit.tobit(h)
+end
+
+---@param cache wonderland.plugin.UI.QuadCache
+---@param frame number
+---@return wonderland.plugin.UI.QuadCache.Entry
+local function cacheAcquireEntry(cache, frame)
+	local entry = cache.free
+
+	if entry ~= nil then
+		cache.free = entry.freeNext
+		cache.freeCount = cache.freeCount - 1
+		entry.freeNext = nil
+	else
+		entry = newCacheEntry()
+		local entries = cache.entries
+		entries[#entries + 1] = entry
+	end
+
+	entry.state = 1
+	entry.used = frame
+	entry.bucketNext, entry.bucketPrev = nil, nil
+
+	return entry
+end
+
+---@param cache wonderland.plugin.UI.QuadCache
+---@param entry wonderland.plugin.UI.QuadCache.Entry
+local function cacheInsertEntry(cache, entry)
+	local hash = entry.hash
+	local head = cache.buckets[hash]
+
+	entry.bucketPrev = nil
+	entry.bucketNext = head
+
+	if head ~= nil then
+		head.bucketPrev = entry
+	end
+
+	cache.buckets[hash] = entry
+	entry.state = 2
+end
+
+--- Stores a subtree whose root has just finished: the quads and runs it wrote are copied out of
+--- the batch and the entry goes into its bucket.
+---@param root number
+local function cacheFinishPending(root)
+	if pendingCount == 0 or pendingRoots[pendingCount] ~= root then
+		return
+	end
+
+	local at = pendingCount
+	local entry = assert(pendingEntries[at])
+	local batch = walkBatch
+	local startQuad = assert(pendingStartQuad[at])
+	local startRun = assert(pendingStartRun[at])
+
+	pendingCount = at - 1
+
+	local quads = batch.quads - startQuad
+
+	if quads > 0 then
+		if quads > entry.capacity then
+			local capacity = entry.capacity > 0 and entry.capacity or 16
+
+			while capacity < quads do
+				capacity = capacity * 2
+			end
+
+			entry.instances = ffi.new("wl_instance[?]", capacity)
+			entry.runs = ffi.new("uint32_t[?]", capacity * 2)
+			entry.capacity = capacity
+		end
+
+		local _, runCount = batch:save(assert(entry.instances), assert(entry.runs), startQuad, startRun)
+
+		entry.quads = quads
+		entry.runCount = runCount
+	else
+		entry.quads = 0
+		entry.runCount = 0
+	end
+
+	cacheInsertEntry(walkCache --[[@as wonderland.plugin.UI.QuadCache]], entry)
+end
+
+--- Tries to reuse the quads of a subtree rooted at `index`.
+---
+--- A candidate is keyed by its content and the context it is drawn in. The cheap hash is what
+--- finds the bucket; a candidate whose hash has not been seen before is only noted, not stored,
+--- because a page being scrolled moves every subtree to a new place every frame and storing each
+--- of them only to evict it next frame is work with nothing to show for it. Once the same content
+--- is offered at the same place again it is stored, and from then on a hit is verified with the
+--- stored bytes before its quads are copied into the batch.
+---@param index number
+---@param x number
+---@param y number
+---@param z number
+---@param clip wonderland.plugin.UI.Clip
+---@param count number
+---@return boolean
+local function cacheTryReuse(index, x, y, z, clip, count)
+	local cache = walkCache --[[@as wonderland.plugin.UI.QuadCache]]
+	local hash = cacheHash(index, x, y, z, clip, count)
+	local last = cache.lastHash[index]
+
+	-- Already found not cacheable for this content (a canvas or the caret's field in it).
+	if last == hash + HASH_BLOCKED then
+		return false
+	end
+
+	local bucket = cache.buckets[hash]
+
+	if bucket == nil and last ~= hash then
+		cache.lastHash[index] = hash
+		return false
+	end
+
+	local keyLen = KEY_HEADER_SIZE + count * (NODE_SIZE + BAR_SIZE)
+
+	cacheReserveScratch(cache, keyLen)
+
+	local header = cache.header
+	local radius = clip.radius
+	local clipRadius = radius ~= nil and radius > 0 and radius or 0
+
+	header[KEY_X], header[KEY_Y], header[KEY_Z] = x, y, z
+	header[KEY_CLIP_LEFT], header[KEY_CLIP_TOP] = clip.left, clip.top
+	header[KEY_CLIP_RIGHT], header[KEY_CLIP_BOTTOM] = clip.right, clip.bottom
+	header[KEY_CLIP_RADIUS] = clipRadius
+
+	if clipRadius > 0 then
+		header[KEY_CLIP_BOX_LEFT] = clip.boxLeft or clip.left
+		header[KEY_CLIP_BOX_TOP] = clip.boxTop or clip.top
+		header[KEY_CLIP_BOX_RIGHT] = clip.boxRight or clip.right
+		header[KEY_CLIP_BOX_BOTTOM] = clip.boxBottom or clip.bottom
+	else
+		header[KEY_CLIP_BOX_LEFT], header[KEY_CLIP_BOX_TOP] = 0, 0
+		header[KEY_CLIP_BOX_RIGHT], header[KEY_CLIP_BOX_BOTTOM] = 0, 0
+	end
+
+	header[KEY_WIDTH], header[KEY_HEIGHT], header[KEY_NODES], header[KEY_FLAGS] = walkWidth, walkHeight, count, 0
+
+	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
+	local scratch = cache.scratch
+
+	ffi.copy(scratch, header, KEY_HEADER_SIZE)
+	ffi.copy(scratch + KEY_HEADER_SIZE, screen.nodes + (index - 1), count * NODE_SIZE)
+
+	local dstWords = cache.scratchWords
+	local srcWords = walkNodeWords
+	local dst = 0
+	local src = (index - 1) * NODE_WORDS
+	local caretIndex = walkCaret ~= nil and walkCaret.element.index or 0
+
+	for _ = 0, count - 1 do
+		dstWords[dst + FIRST_CHILD_WORD] = 0
+		dstWords[dst + ELEMENT_WORD] = 0
+		dstWords[dst + RUN_WORD] = 0
+		dstWords[dst + STYLE_WORD] = 0
+
+		local element = srcWords[src + ELEMENT_WORD]
+
+		if element ~= 0 then
+			if element == caretIndex then
+				cache.lastHash[index] = hash + HASH_BLOCKED
+				return false
+			end
+
+			local held = pointers[element]
+
+			if held ~= nil and held.oncanvas ~= 0 then
+				cache.lastHash[index] = hash + HASH_BLOCKED
+				return false
+			end
+		end
+
+		dst = dst + NODE_WORDS
+		src = src + NODE_WORDS
+	end
+
+	ffi.copy(scratch + KEY_HEADER_SIZE + count * NODE_SIZE, screen.bars + (index - 1), count * BAR_SIZE)
+
+	local entry = bucket
+
+	while entry ~= nil do
+		if entry.keyLen == keyLen and ffi.C.memcmp(assert(entry.key), scratch, keyLen) == 0 then
+			entry.used = cache.frame
+
+			if entry.quads > 0 then
+				walkBatch:append(assert(entry.instances), entry.quads, assert(entry.runs), entry.runCount)
+			end
+
+			return true
+		end
+
+		entry = entry.bucketNext
+	end
+
+	-- Not in the cache: remember the quads this subtree is about to write.
+	cache.lastHash[index] = hash
+
+	local stored = cacheAcquireEntry(cache, cache.frame)
+
+	stored.hash = hash
+	stored.nodeCount = count
+	stored.keyLen = keyLen
+	stored.quads = 0
+	stored.runCount = 0
+
+	if keyLen > stored.keyCapacity then
+		local capacity = stored.keyCapacity > 0 and stored.keyCapacity or 256
+
+		while capacity < keyLen do
+			capacity = capacity * 2
+		end
+
+		stored.key = ffi.new("uint8_t[?]", capacity)
+		stored.keyCapacity = capacity
+	end
+
+	ffi.copy(assert(stored.key), scratch, keyLen)
+
+	local at = pendingCount + 1
+
+	pendingCount = at
+	pendingEntries[at] = stored
+	pendingRoots[at] = index
+	pendingStartQuad[at] = walkBatch.quads
+	pendingStartRun[at] = walkBatch.runCount
+
+	return false
+end
+
+-- How many evicted entries keep their buffers for the next subtree that needs one: a hover moves a
+-- few entries a frame and reusing their memory is what keeps a frame from allocating, while a
+-- screen that has just changed to something else should not hold a whole page's worth of old
+-- buffers.
+local FREE_ENTRIES_KEPT = 16
+
+--- Drops the remembered buffers of an evicted entry, keeping the entry itself to be filled again.
+---@param entry wonderland.plugin.UI.QuadCache.Entry
+local function cacheTrimEntry(entry)
+	entry.key, entry.keyCapacity = nil, 0
+	entry.instances, entry.runs, entry.capacity = nil, nil, 0
+	entry.quads, entry.runCount = 0, 0
+	entry.nodeCount = 0
+end
+
+--- Starts a frame's cache pass, or says that this frame cannot use it.
+---
+--- A scrolling box moves its content every frame; its subtrees are at new places every frame, so
+--- there is nothing to hit and checking each of them only costs the walk. The boxes that scrolled
+--- last frame are looked at first, and a scroll that moved turns the cache off for the frame. The
+--- list is filled while the subtree sizes are worked out (and updated here so the next scroll is
+--- seen without scanning a screen that is only moving).
+---@param cache wonderland.plugin.UI.QuadCache
+---@param screen wonderland.Layout.Screen
+---@return boolean active
+local function cacheBegin(cache, screen)
+	cache.frame = cache.frame + 1
+	pendingCount = 0
+
+	local scrollIndices, scrollValues = cache.scrollIndices, cache.scrollValues
+	local count = cache.scrollCount
+	local kept = 0
+	local moved = false
+	local refs = screen.refs
+	local nodes = screen.count
+
+	for at = 1, count do
+		local index = scrollIndices[at]
+		local node = index <= nodes and refs[index] or nil
+
+		if node ~= nil and node.scrolls ~= 0 then
+			local scroll = node.scroll
+
+			if scroll ~= scrollValues[at] then
+				moved = true
+			end
+
+			kept = kept + 1
+			scrollIndices[kept] = index
+			scrollValues[kept] = scroll
+		end
+	end
+
+	cache.scrollCount = kept
+
+	if moved then
+		return false
+	end
+
+	cacheReserveSizes(cache, screen.count + 1)
+	cacheReserveLastHash(cache, screen.count + 1)
+
+	walkSubtreeSizes(screen, cache.sizes, cache)
+
+	walkNodeWords = ffi.cast("uint32_t*", screen.nodes)
+	return true
+end
+
+---@param cache wonderland.plugin.UI.QuadCache
+local function cacheEnd(cache)
+	local frame = cache.frame
+	local entries = cache.entries
+	local free = cache.free
+	local freeCount = cache.freeCount
+
+	for at = 1, #entries do
+		local entry = entries[at]
+
+		if entry.state == 2 and entry.used ~= frame then
+			local prev, next = entry.bucketPrev, entry.bucketNext
+
+			if prev ~= nil then
+				prev.bucketNext = next
+			else
+				cache.buckets[entry.hash] = next
+			end
+
+			if next ~= nil then
+				next.bucketPrev = prev
+			end
+
+			entry.bucketPrev, entry.bucketNext = nil, nil
+			entry.state = 0
+
+			if freeCount >= FREE_ENTRIES_KEPT then
+				cacheTrimEntry(entry)
+			end
+
+			entry.freeNext = free
+			free = entry
+			freeCount = freeCount + 1
+		end
+	end
+
+	cache.free = free
+	cache.freeCount = freeCount
+end
+
 --- The shadow a box is drawn with, before the box itself so the box lands over it: the box moved
 --- and drawn with its edge spread out, which is what fades out of the shape the shader cuts.
 ---@param node wonderland.Node
@@ -1691,6 +2338,8 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 	walkStackReserve(screen.count + 2)
 
+	local sizes = walkCache --[[@as wonderland.plugin.UI.QuadCache]].sizes
+
 	-- The stacks are read through the upvalues the walk keeps them in rather than copied into local
 	-- ones: a copy of each is a value alive across every call the loop makes, and seven of them is
 	-- seven slots every snapshot below the loop has to keep -- which is what the register allocator
@@ -1716,7 +2365,28 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 		top = top - 1
 
 		if child == 0 then
-			top = enterNode(entry, entryX, entryY, entryZ, entryClip, entryInside, top)
+			local reused = false
+
+			if entryInside == 0 and walkCacheOn then
+				local count = sizes[entry]
+
+				if count >= CACHE_MIN_NODES and count <= CACHE_MAX_NODES then
+					reused = cacheTryReuse(entry, entryX, entryY, entryZ, entryClip, count)
+				end
+			end
+
+			if not reused then
+				top = enterNode(entry, entryX, entryY, entryZ, entryClip, entryInside, top)
+
+				if pendingCount > 0 and pendingRoots[pendingCount] == entry then
+					local node = screen.refs[entry]
+					if node == nil then error("a node being entered is missing") end
+
+					if node.childCount == 0 then
+						cacheFinishPending(entry)
+					end
+				end
+			end
 		else
 			local node = screen.refs[entry]
 			if node == nil then error("a node being walked is missing") end
@@ -1739,6 +2409,10 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 				walkStackClips[top] = entryClip
 			else
 				finishNode(entry, entryX, entryY, entryZ, entryClip)
+
+				if pendingCount > 0 and pendingRoots[pendingCount] == entry then
+					cacheFinishPending(entry)
+				end
 			end
 		end
 	end
@@ -2278,6 +2952,12 @@ function UI:walk(window, ctx)
 	walkWidth, walkHeight = width, height
 	walkFontManager, walkCaret, walkCanvas = fontManager, caret, self.canvas
 
+	local cache = self.quadCache
+	local cacheEnabled = cache.enabled
+
+	walkCache = cache
+	walkCacheOn = cacheEnabled and cacheBegin(cache, walkScreen)
+
 	-- The clip the screen is drawn in is the frame itself, and one table of it serves every frame:
 	-- a walk narrows a clip of its own where a box scrolls, but the frame's own is the same one.
 	local frameClip = self.frameClip
@@ -2290,6 +2970,12 @@ function UI:walk(window, ctx)
 	end
 
 	generateNodeQuads(frameClip, assert(ctx.root), 0, 0, nil, nil)
+
+	if cacheEnabled then
+		cacheEnd(cache)
+	end
+
+	walkCache, walkCacheOn = nil, false
 
 	-- What the walk was handed is let go of once it is over, so a frame does not keep the screen
 	-- before it alive through the walk's own names.
