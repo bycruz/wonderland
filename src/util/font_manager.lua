@@ -34,9 +34,10 @@ local embedded = require("wonderland.font.embedded")
 local DEFAULT_PIXEL_HEIGHT = 16
 local DEFAULT_WEIGHT = 400
 
--- How many frames a font may go without a line measured in it before its pictures are given back.
--- Ten seconds at sixty frames: long enough that a page a screen returns to keeps its sheets, short
--- enough that a session which asks for a size once does not hold it for the rest of the day. A font
+-- How many frames that measured text a font may go without a line measured in it before its
+-- pictures are given back. Six hundred builds: long enough that a page a screen returns to keeps its
+-- sheets, short enough that a session which asks for a size once does not hold it for the rest of
+-- the day. A frame that only repaints is not counted: see `FontManager:flush`. A font
 -- asked for again packs what it draws and keeps its place among the fonts, so nothing that holds it
 -- by number has to be resolved again.
 local UNUSED_FRAMES = 600
@@ -394,10 +395,32 @@ end
 --- The same walk gives back the pictures of a font that no screen has drawn in for a while: a
 --- session that visits many pages of many sizes does not keep every atlas it ever made, and the
 --- fonts themselves stay so that a style that names one still resolves to the number it held.
+---
+--- A font is marked used where a line is measured in it, and lines are measured only when a screen
+--- is built. A frame that only repaints -- a meter, a playhead -- draws the glyphs the last build
+--- placed without measuring anything, so it is not a frame any font went without: counting it
+--- gave back the atlases of every font on screen after a few hundred repaints, and the quads
+--- already drawn from them came out as solid boxes. Only frames that measured something age.
 function FontManager:flush()
-	local frame = (self.frame or 0) + 1
 	local fonts = self.fonts
+	local measured = false
 
+	for index = 1, #fonts do
+		if fonts[index].used then
+			measured = true
+			break
+		end
+	end
+
+	if not measured then
+		for index = 1, #fonts do
+			fonts[index]:flush()
+		end
+
+		return
+	end
+
+	local frame = (self.frame or 0) + 1
 	self.frame = frame
 	local released = false
 

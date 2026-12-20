@@ -627,6 +627,41 @@ test.it("draws with a face an app registered by its bytes", function()
 	test.greater(run.width, 0, "and it measures text")
 end)
 
+test.it("keeps a font's pictures through frames that only repaint", function()
+	local name = "repaint-" .. assert(tostring({}):match("0x%x+"))
+	local face = aFaceOf({ 0x41, 0x42 }, 10)
+
+	aShapedReader(face, mirrored)
+	embedded.register(name, "font bytes")
+
+	local manager = FontManager.new(nil, {
+		path = function() return nil end,
+		fallbacks = function() return {} end,
+		default = function() return nil end,
+	})
+	local shown = assert(manager:resolve({ family = name, pixelHeight = 16 }))
+	local other = assert(manager:resolve({ family = name, pixelHeight = 20 }))
+
+	shown:getRun("A")
+	manager:flush()
+
+	-- A meter or a playhead repaints the screen the last build laid out: nothing is measured.
+	for _ = 1, 2000 do
+		manager:flush()
+	end
+
+	test.greater(shown.runCount, 0, "a font on screen keeps its lines through repaints")
+
+	-- Builds that measure in another font only are what a font goes without.
+	for _ = 1, 700 do
+		other:getRun("B")
+		manager:flush()
+	end
+
+	test.equal(shown.runCount, 0, "a font no build measured in is given back")
+	test.greater(other.runCount, 0, "and the one the builds used is kept")
+end)
+
 test.it("recognises a font file by its signature", function()
 	test.truthy(reader.isValid("\0\1\0\0" .. string.rep("\0", 8)))
 	test.truthy(reader.isValid("OTTO" .. string.rep("\0", 8)))
