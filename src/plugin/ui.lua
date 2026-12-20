@@ -444,6 +444,14 @@ local function insideRoundedClip(clip, left, top, right, bottom)
 	local radius = clip.radius
 	if radius == nil or radius <= 0 then return true end
 
+	-- A radius bigger than half the box is drawn as the roundest the box can be -- see
+	-- `putCut` -- so the same clamp is what says whether a rectangle is inside it: a full pill
+	-- asks for a radius much larger than its height, which without this is no box at all.
+	local boxLeft, boxTop = clip.boxLeft or clip.left, clip.boxTop or clip.top
+	local boxRight, boxBottom = clip.boxRight or clip.right, clip.boxBottom or clip.bottom
+	radius = math.min(radius, (boxRight - boxLeft) * 0.5, (boxBottom - boxTop) * 0.5)
+	if radius <= 0 then return true end
+
 	return insideRoundedCorner(clip, left, top, radius)
 	and insideRoundedCorner(clip, right, top, radius)
 	and insideRoundedCorner(clip, left, bottom, radius)
@@ -486,6 +494,10 @@ local function clippedQuad(batch, clip, request)
 	or math.max(drawnTop, clip.top) >= math.min(drawnBottom, clip.bottom) then
 		return
 	end
+
+	-- Most quads are not cut by a round clip; clearing the clip box here means every path that
+	-- writes an instance leaves it empty unless the branch below fills it in.
+	request.clipLeft, request.clipTop, request.clipRight, request.clipBottom = 0, 0, 0, 0
 
 	-- The quad the box asked for, when all of it shows. Most quads are inside the clip -- only the
 	-- ones at the edge of a pane that scrolls are not -- and working out where a quad is cut costs
@@ -603,13 +615,15 @@ local function clippedQuad(batch, clip, request)
 	request.left, request.top = atLeft * scaleX - 1.0, 1.0 - atTop * scaleY
 	request.right, request.bottom = atRight * scaleX - 1.0, 1.0 - atBottom * scaleY
 
-	-- A clip with round corners cuts the quad at its own corners, and the box it cuts is drawn as
-	-- the box those corners belong to rather than the sliver of the quad that shows.
+	-- A clip with round corners cuts the quad at its own corners. The cut is against the clip's
+	-- box, but the picture is still mapped across the quad's own box: the texture is what the
+	-- quad is, and clipping it does not move it or stretch it. The shader carries the clip box
+	-- beside the quad's box so the cut and the sampling are each their own.
 	if cutRound then
 		request.radius, request.band = clip.radius or 0, 1
-		request.boxLeft, request.boxTop = (clip.boxLeft or clip.left) * scaleX - 1.0,
+		request.clipLeft, request.clipTop = (clip.boxLeft or clip.left) * scaleX - 1.0,
 			1.0 - (clip.boxTop or clip.top) * scaleY
-		request.boxRight, request.boxBottom = (clip.boxRight or clip.right) * scaleX - 1.0,
+		request.clipRight, request.clipBottom = (clip.boxRight or clip.right) * scaleX - 1.0,
 			1.0 - (clip.boxBottom or clip.bottom) * scaleY
 	end
 

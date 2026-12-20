@@ -29,7 +29,7 @@
 --
 --   the four corners (8) | the middle of the box and the arcs inside it (4) | the picture's id (1)
 --   | how deep it is (1) | the part of the picture the box is (4) | the cut (3) | the colour (4)
---   | whether it is its own colours (2)
+--   | whether it is its own colours (2) | the box a rounded clip cuts to (4)
 --
 -- The corners are in the coordinates the batch is handed; the middle of the box is where a corner
 -- of the quad is measured from, in those same coordinates, and the arcs are how far inside the box
@@ -61,12 +61,14 @@ ffi.cdef [[
 	// What the shader can work out from the rest is not carried: where a quad samples the picture is
 	// the part of the picture the box is, mapped across the box, which is the box the cut is
 	// measured against and the part of the picture it is drawn from -- so it is the two corners and
-	// the two of the box that are written, and the fragment works the rest out.
+	// the two of the box that are written, and the fragment works the rest out. A rounded clip's box
+	// is carried beside it, because its cut is against that box while the picture still maps across
+	// the quad's own: cutting a picture must not stretch it.
 	//
 	// The fields are in the order that leaves no room for padding between them: what is a whole
-	// float first, then what is four bytes, then what is two, then what is one. What the shader
-	// reads them as is the order of the tables below rather than the order here, so the two are free
-	// to differ.
+	// float first, then what is four bytes, then what is two, then what is one, and the clip box
+	// last. What the shader reads them as is the order of the tables below rather than the order
+	// here, so the two are free to differ.
 	typedef struct {
 		float c0x, c0y, c1x, c1y, c2x, c2y, c3x, c3y;  // its four corners, top left round
 		float centreX, centreY;                        // the middle of the box a corner is measured from
@@ -77,6 +79,7 @@ ffi.cdef [[
 		uint16_t u0, v0, u1, v1;                       // the part of the picture the box is, of 65535
 		uint16_t radius, band, blur;                   // the cut of it and the spread: pixels, as halves
 		uint8_t own, border;                           // whether the picture is drawn as it is, and how thick a ring is, of 255
+		float clipLeft, clipTop, clipRight, clipBottom; // a rounded clip's box, in the frame's coordinates; empty if nought
 	} wl_instance;
 ]]
 
@@ -131,6 +134,7 @@ local INSTANCE_ATTRIBUTES = {
 	{ type = "f32", size = 1, offset = 0, name = "z" },
 	{ type = "u8", size = 1, offset = 0, name = "own", normalized = true },
 	{ type = "u8", size = 1, offset = 0, name = "border", normalized = true },
+	{ type = "f32", size = 4, offset = 0, name = "clipLeft" }, -- the box a rounded clip cuts to, left top right bottom
 }
 
 -- Where each of them is, as the descriptor wants it: worked out from the structs at load, so that
@@ -496,6 +500,10 @@ end
 ---@field uv0 number
 ---@field uv1 number
 ---@field own number
+---@field clipLeft number
+---@field clipTop number
+---@field clipRight number
+---@field clipBottom number
 ---@field hasBox number
 ---@field hasBand number
 ---@type wonderland.QuadBatch.Request
@@ -504,6 +512,7 @@ local request = ffi.new([[
 		double left, top, right, bottom;
 		double z, radius, band, blur, border, spread;
 		double boxLeft, boxTop, boxRight, boxBottom;
+		double clipLeft, clipTop, clipRight, clipBottom;
 		uint32_t colour, texture, uv0, uv1;
 		uint8_t own, hasBox, hasBand;
 	}
@@ -576,6 +585,7 @@ local function putBox(instance, r, scaleX, scaleY)
 	instance.innerY = math.abs(r.bottom - r.top) * scaleY * 0.5
 	instance.radius, instance.band, instance.blur = 0, 0, 0
 	instance.border = 0
+	instance.clipLeft, instance.clipTop, instance.clipRight, instance.clipBottom = 0, 0, 0, 0
 end
 
 -- The box a cut of a quad is measured against, for the request whose quad a clip cut down: the
@@ -618,6 +628,16 @@ local function putCut(instance, r, scaleX, scaleY)
 	local halfX = math.abs(boxRight - boxLeft) * scaleX * 0.5
 	local halfY = math.abs(boxBottom - boxTop) * scaleY * 0.5
 
+	local clipLeft, clipTop, clipRight, clipBottom = r.clipLeft, r.clipTop, r.clipRight, r.clipBottom
+	local limit = math.min(halfX, halfY)
+
+	-- A rounded clip cuts the quad by its own box, so its radius is as round as the clip's box
+	-- allows rather than the quad's own: a glyph inside a full pill has corners much smaller than
+	-- the pill's radius, and the radius it is cut with is the pill's, not the glyph's height.
+	if clipRight > clipLeft and clipTop > clipBottom then
+		limit = math.min((clipRight - clipLeft) * scaleX * 0.5, (clipTop - clipBottom) * scaleY * 0.5)
+	end
+
 	instance.centreX, instance.centreY = (boxLeft + boxRight) * 0.5, (boxTop + boxBottom) * 0.5
 
 	-- A radius bigger than the box it is asked for is the roundest the box can be: the arcs meet
@@ -625,7 +645,7 @@ local function putCut(instance, r, scaleX, scaleY)
 	-- minimum is the IR min rather than a branch, which matters here: a circle asks for a radius
 	-- that is exactly half its box, so this is taken for every round box and a branch would be a
 	-- side trace started for every one of them.
-	local radius = math.min(r.radius, math.min(halfX, halfY))
+	local radius = math.min(r.radius, limit)
 
 	-- A cut that names no band is one pixel either side of an edge, which is what a box wants.
 	local band = r.band
@@ -635,6 +655,8 @@ local function putCut(instance, r, scaleX, scaleY)
 	end
 
 	instance.innerX, instance.innerY = halfX - radius, halfY - radius
+	instance.clipLeft, instance.clipTop, instance.clipRight, instance.clipBottom =
+		clipLeft, clipTop, clipRight, clipBottom
 
 	-- A value of nought, or one that is not a value, is the half nought: `toHalf` answers that
 	-- itself, so the three of them are written without a branch. A branch here is a side exit the
@@ -707,6 +729,7 @@ function QuadBatch:glyphFrom()
 	instance.innerY = math.abs(r.bottom - r.top) * self.scaleY * 0.5
 	instance.radius, instance.band, instance.blur = 0, 0, 0
 	instance.border = 0
+	instance.clipLeft, instance.clipTop, instance.clipRight, instance.clipBottom = 0, 0, 0, 0
 
 	self.quads = at + 1
 end
@@ -787,6 +810,7 @@ function QuadBatch:points(x1, y1, x2, y2, x3, y3, x4, y4, z, colour, texture)
 		math.abs(bottom - top) * self.scaleY * 0.5
 	instance.radius, instance.band, instance.blur = 0, 0, 0
 	instance.border = 0
+	instance.clipLeft, instance.clipTop, instance.clipRight, instance.clipBottom = 0, 0, 0, 0
 
 	self.quads = at + 1
 end
@@ -882,6 +906,7 @@ function QuadBatch:roundQuad(left, top, right, bottom, z, colour, texture, uv0, 
 	r.radius, r.band, r.own = radius, band or 0, own or 0
 	r.hasBand = band ~= nil and 1 or 0
 	r.blur, r.border, r.spread = blur or 0, border or 0, 0
+	r.clipLeft, r.clipTop, r.clipRight, r.clipBottom = 0, 0, 0, 0
 
 	if boxLeft ~= nil then
 		r.hasBox = 1

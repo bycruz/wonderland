@@ -24,6 +24,7 @@ layout(location = 8) in float aTexture;   // which picture it samples
 layout(location = 9) in float aDepth;     // and how deep it is
 layout(location = 10) in float aOwn;      // how the picture is drawn -- see the fragment's `own` -- of 255
 layout(location = 11) in float aBorder;   // how thick a rounded ring is, of 255
+layout(location = 12) in vec4 aClip;      // a rounded clip's box: left, top, right, bottom
 
 layout(location = 0) flat out vec4 vertexColor;
 layout(location = 1) out vec2 texCoord;
@@ -35,6 +36,9 @@ layout(location = 6) flat out float own;
 layout(location = 7) flat out vec4 uvRect;
 layout(location = 8) flat out float blur;
 layout(location = 9) flat out float border;
+layout(location = 10) out vec2 clipCorner;
+layout(location = 11) flat out vec2 clipInner;
+layout(location = 12) flat out float clipRadius;
 
 void main() {
     // Where this corner of the quad is. The four corners are what the instance names; which of them
@@ -52,6 +56,18 @@ void main() {
     // directions are in pixels rather than one, so that a rounded corner is round on a window that
     // is not square.
     corner = (where - aBox.xy) * aScale;
+
+    // A rounded clip cuts the quad against its own box, which is not the box the picture maps
+    // across: a clipped glyph or picture stays where it is instead of being stretched over the
+    // whole pane. An empty clip -- the four corners at nought -- is none.
+    vec2 clipCentre = (aClip.xy + aClip.zw) * 0.5;
+    vec2 clipHalf = abs(aClip.zw - aClip.xy) * 0.5 * aScale;
+    float clipR = min(aCut.x, min(clipHalf.x, clipHalf.y));
+    bool clipActive = aClip.z > aClip.x && aClip.y > aClip.w && clipR > 0.0;
+
+    clipCorner = (where - clipCentre) * aScale;
+    clipInner = clipHalf - vec2(clipR);
+    clipRadius = clipActive ? clipR : 0.0;
 
     // Which point of the picture this corner samples: the part of it the box is, mapped across the
     // box. A quad drawn past the box -- what a blur is -- reads past that part of the picture,

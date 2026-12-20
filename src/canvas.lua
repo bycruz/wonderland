@@ -430,6 +430,7 @@ function Canvas:rect(x, y, width, height, colour, radius)
 
 		if radius ~= nil and radius > 0 then
 			r.radius, r.band, r.hasBand, r.hasBox = radius, 1, 1, 0
+			r.clipLeft, r.clipTop, r.clipRight, r.clipBottom = 0, 0, 0, 0
 			batch:roundQuadFrom()
 		else
 			batch:quadFrom()
@@ -460,6 +461,7 @@ function Canvas:rect(x, y, width, height, colour, radius)
 		r.radius, r.band, r.hasBand, r.hasBox = radius, 1, 1, 1
 		r.boxLeft, r.boxTop = left / halfWidth - 1.0, 1.0 - top / halfHeight
 		r.boxRight, r.boxBottom = right / halfWidth - 1.0, 1.0 - bottom / halfHeight
+		r.clipLeft, r.clipTop, r.clipRight, r.clipBottom = 0, 0, 0, 0
 
 		batch:roundQuadFrom()
 	else

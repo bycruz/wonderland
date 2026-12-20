@@ -26,7 +26,7 @@ end
 -- quad used to be -- and what the shader works out for itself is not in it, which is most of what
 -- one used to be.
 test.it("a quad is one instance, and one a whole number of four byte steps", function()
-	test.equal(batch.INSTANCE_SIZE, 76, "the bytes one instance is")
+	test.equal(batch.INSTANCE_SIZE, 92, "the bytes one instance is")
 	test.equal(batch.INSTANCE_SIZE % 4, 0, "which the gpu asks to be a whole number of them")
 
 	local names = {}
@@ -40,7 +40,7 @@ test.it("a quad is one instance, and one a whole number of four byte steps", fun
 		names[attribute.offset] = true
 	end
 
-	test.equal(#batch.INSTANCE_ATTRIBUTES, 10, "and it holds what the shader reads it as")
+	test.equal(#batch.INSTANCE_ATTRIBUTES, 11, "and it holds what the shader reads it as")
 	test.equal(#batch.CORNER_ATTRIBUTES, 2, "with what a corner of the unit square is read as")
 	test.equal(batch.QUAD_INDICES[0], 0, "and the indices every quad is drawn with")
 	test.equal(batch.QUAD_INDICES[2], 2)
@@ -112,6 +112,10 @@ test.it("a quad that is neither round nor spread writes noughts", function()
 	test.equal(instance.radius, 0, "the cut of the second quad is nought")
 	test.equal(instance.band, 0)
 	test.equal(instance.blur, 0, "and so is the blur of it")
+	test.equal(instance.clipLeft, 0, "and it is cut by no rounded clip")
+	test.equal(instance.clipTop, 0)
+	test.equal(instance.clipRight, 0)
+	test.equal(instance.clipBottom, 0)
 	test.equal(instance.u0, 32768, "while the part of a picture it draws is what it was given")
 end)
 

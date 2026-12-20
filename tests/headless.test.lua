@@ -1865,6 +1865,139 @@ test.skipIf(not canRender)("draws the part of a picture a cut pane shows, not a 
 	os.remove(path)
 end)
 
+-- A rounded clip cuts what spills past its edges and nothing else: what it holds inside it is
+-- drawn where and how it is, not stretched over the pane. A glyph is a picture of its own, so
+-- this is what every icon in a pill or a card is made of.
+test.skipIf(not canRender)("draws what is inside a rounded clip as it is without one", function()
+	---@param clipped boolean
+	---@return string
+	local function drawn(clipped)
+		local screen = wonderland.headless.new(function()
+			local box = div():style({
+				direction = "row",
+				align = "center",
+				justify = "center",
+				width = { abs = 60 },
+				height = { abs = 40 },
+				radius = 999,
+				bg = BLACK,
+			})
+
+			if clipped then
+				box:clip()
+			end
+
+			box:children(text("A"):style({ fg = WHITE, fontSize = 20 }))
+
+			return box
+		end, { width = 60, height = 40, fontPath = assert(fontPath) })
+
+		screen:draw()
+		local pixels = assert((screen:getPixels()))
+		screen:close()
+
+		return pixels
+	end
+
+	local plain = drawn(false)
+	local clipped = drawn(true)
+
+	for y = 0, 39 do
+		for x = 0, 59 do
+			local r1, g1, b1, a1 = pixelAt(plain, 60, x, y)
+			local r2, g2, b2, a2 = pixelAt(clipped, 60, x, y)
+
+			test.equal(r2, r1, string.format("the clipped glyph's red at %d,%d", x, y))
+			test.equal(g2, g1, string.format("its green at %d,%d", x, y))
+			test.equal(b2, b1, string.format("its blue at %d,%d", x, y))
+			test.equal(a2, a1, string.format("its alpha at %d,%d", x, y))
+		end
+	end
+end)
+
+-- A picture cut by a rounded clip stays where it is under the cut: what shows is the part of the
+-- picture that is there, at the scale its box draws it at, and the corner the clip takes off is
+-- the clip's rather than the picture's.
+test.skipIf(not canRender)("draws a picture cut by a rounded clip at its own place", function()
+	local path = os.tmpname() .. ".png"
+	local written = image.new(20, 20, 3)
+
+	for y = 0, 19 do
+		for x = 0, 19 do
+			if x < 10 then
+				if y < 10 then
+					written:setPixel(x, y, 255, 0, 0)
+				else
+					written:setPixel(x, y, 0, 0, 255)
+				end
+			elseif y < 10 then
+				written:setPixel(x, y, 0, 255, 0)
+			else
+				written:setPixel(x, y, 255, 255, 0)
+			end
+		end
+	end
+
+	assert(written:save(path))
+	written:close()
+
+	---@param clipped boolean
+	---@return string
+	local function drawn(clipped)
+		local screen = wonderland.headless.new(function(_, assets)
+			local art = assets:image(path)
+			local box = div():style({
+				direction = "column",
+				width = { abs = 40 },
+				height = { abs = 40 },
+				radius = 20,
+				bg = BLACK,
+			})
+
+			if clipped then
+				box:clip()
+			end
+
+			box:children(div():style({ width = { abs = 20 }, height = { abs = 20 },
+				bgImage = art.texture, bgImageUV = art.uv }))
+
+			return box
+		end, { width = 40, height = 40, fontPath = assert(fontPath) })
+
+		screen:draw()
+		local pixels = assert((screen:getPixels()))
+		screen:close()
+
+		return pixels
+	end
+
+	local plain = drawn(false)
+	local clipped = drawn(true)
+
+	local samples = {
+		{ x = 8, y = 8, name = "red" },
+		{ x = 12, y = 8, name = "green" },
+		{ x = 8, y = 12, name = "blue" },
+		{ x = 12, y = 12, name = "yellow" }
+	}
+
+	for _, sample in ipairs(samples) do
+		local r1, g1, b1 = pixelAt(plain, 40, sample.x, sample.y)
+		local r2, g2, b2 = pixelAt(clipped, 40, sample.x, sample.y)
+
+		test.equal(r2, r1, "the cut picture keeps its red where it was: " .. sample.name)
+		test.equal(g2, g1, "and its green: " .. sample.name)
+		test.equal(b2, b1, "and its blue: " .. sample.name)
+	end
+
+	local cornerR, cornerG, cornerB = pixelAt(clipped, 40, 1, 1)
+	test.equal(cornerR, 0, "the corner past the clip's round edge is the background")
+	test.equal(cornerG, 0)
+	test.equal(cornerB, 0)
+
+	os.remove(path)
+end)
+
 -- A frame is built once for the frame rather than once for every event behind it, so what an
 -- event asks for is a frame and not a screen: the frame itself is what comes out the same as the
 -- one already drawn. A pointer moving within what it is already over asks for nothing at all,

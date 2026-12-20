@@ -46,6 +46,9 @@ layout(location = 6) flat in float own;
 layout(location = 7) flat in vec4 uvRect;
 layout(location = 8) flat in float blur;
 layout(location = 9) flat in float border;
+layout(location = 10) in vec2 clipCorner;
+layout(location = 11) flat in vec2 clipInner;
+layout(location = 12) flat in float clipRadius;
 
 // What a blurred quad is sampled with: the taps of it, as offsets from the pixel being drawn, in
 // steps of the stride below, and what each of them is worth. The weights are a gaussian of the
@@ -161,8 +164,18 @@ void main() {
     // either side for a box with round corners, more for a shadow -- and the pixels within it are
     // drawn as far in as the edge crosses them, which is what keeps a cut from being jagged.
     if (edge.y > 0.0) {
-        vec2 q = abs(corner) - inner;
-        float outside = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - edge.x;
+        vec2 cutCorner = corner;
+        vec2 cutInner = inner;
+        float cutRadius = edge.x;
+
+        if (clipRadius > 0.0) {
+            cutCorner = clipCorner;
+            cutInner = clipInner;
+            cutRadius = clipRadius;
+        }
+
+        vec2 q = abs(cutCorner) - cutInner;
+        float outside = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - cutRadius;
 
         float outer = clamp(0.5 - outside * edge.y, 0.0, 1.0);
 
