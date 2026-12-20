@@ -322,10 +322,11 @@ function TextureManager:writeBands(texture, first, image, layerHeight, bands)
 	local rowBytes = width * channels
 
 	-- Rows are staged one after another from the start of a 4 byte boundary, so that a row of
-	-- coverage -- a byte a pixel rather than four -- reaches the gpu at the stride it has: what a
-	-- copy into an image names is a row length in whole words, and the last row is padded rather
-	-- than bleeding into the next.
+	-- coverage -- a byte a pixel rather than four -- reaches the gpu at the stride it has. What a
+	-- copy into an image names is a row length in texels, so padded rows name their padded length
+	-- in texels and the last row is padded rather than bleeding into the next.
 	local stride = math.ceil(rowBytes / 4) * 4
+	local rowLength = stride / channels
 	local pixels = stride * layerHeight
 
 	-- Kept rather than made per band: a gif is a band of a frame per frame, and a buffer of that
@@ -349,7 +350,7 @@ function TextureManager:writeBands(texture, first, image, layerHeight, bands)
 
 		self.device.queue:writeTexture(layer.texture,
 			{ layer = first + band, width = width, height = layerHeight, bytesPerRow = stride,
-				rowLength = width }, stage)
+				rowLength = rowLength }, stage)
 	end
 end
 
@@ -645,9 +646,10 @@ function TextureManager:flush(encoder)
 		local width = assert(image.width)
 		local channels = assert(layer.channels)
 
-		-- A row is named in bytes, and a copy into an image names it in whole words: a picture of
-		-- coverage has one byte a pixel, so its rows are read at their own stride rather than at
-		-- four bytes a pixel. A sheet is a power of two a side, so its rows are whole words.
+		-- A row is named in bytes, and a copy into an image names a row length in texels: a
+		-- picture of coverage has one byte a pixel, so its rows are read at their own stride
+		-- rather than at four bytes a pixel. A sheet is a power of two a side, so its rows are
+		-- whole words and carry no padding.
 		local bytesPerRow = width * channels
 
 		if bytesPerRow % 4 ~= 0 then

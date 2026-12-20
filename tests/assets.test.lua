@@ -280,6 +280,62 @@ test.skipIf(not canUpload)("uploads a picture in bands, so that one upload is ne
 	screen:close()
 end)
 
+--- A device that records texture writes and hands back the smallest objects a manager needs, so a
+--- descriptor can be checked without a gpu.
+local function recordingDevice()
+	local descriptors = {}
+	local queue = {}
+	---@param _ hood.Texture
+	---@param descriptor hood.TextureWriteDescriptor
+	function queue:writeTexture(_, descriptor)
+		descriptors[#descriptors + 1] = descriptor
+	end
+	function queue:writeBuffer() end
+
+	return {
+		queue = queue,
+		createSampler = function() return { destroy = function() end } end,
+		createBindGroupLayout = function() return { destroy = function() end } end,
+		createBuffer = function() return { destroy = function() end } end,
+		createBindGroup = function() return { destroy = function() end } end,
+		createTexture = function()
+			return {
+				createView = function() return { destroy = function() end } end,
+				destroy = function() end,
+			}
+		end,
+	}, descriptors
+end
+
+test.it("names staged rows by their padded length in texels", function()
+	local device, descriptors = recordingDevice()
+	local manager = TextureManager.new(device --[[@as hood.Device]], { uploadPixels = 1024 })
+
+	manager:upload({
+		width = 5,
+		height = 1,
+		channels = 1,
+		pixels = ffi.new("uint8_t[?]", 5, { 10, 20, 30, 40, 50 }),
+	})
+	local coverage = descriptors[#descriptors]
+	test.equal(coverage.width, 5)
+	test.equal(coverage.bytesPerRow, 8, "a five byte row is padded to a word")
+	test.equal(coverage.rowLength, 8, "coverage row length counts the padded texels")
+
+	manager:upload({
+		width = 5,
+		height = 1,
+		channels = 4,
+		pixels = ffi.new("uint8_t[?]", 20),
+	})
+	local colour = descriptors[#descriptors]
+	test.equal(colour.width, 5)
+	test.equal(colour.bytesPerRow, 20, "four channel rows need no padding")
+	test.equal(colour.rowLength, 5, "colour row length is its width in texels")
+
+	manager:destroy()
+end)
+
 test.skipIf(not canUpload)("holds the frames of an animation in the layers they cycle through", function()
 	local screen = aScreen()
 	local manager = texturesOf(screen)
