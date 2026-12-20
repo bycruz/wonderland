@@ -153,6 +153,36 @@ ffi.cdef [[
 	} wl_bar;
 ]]
 
+-- The C solve's inputs and stack, kept beside the layout's own structs because the solver
+-- checks every field's offset against the library before it is used.
+ffi.cdef [[
+	// What one node contributes to the slider phase, read from the live element before each
+	// solve: the element's SLIDE flag and the doubles its arithmetic reads. The record array
+	// only keeps them as float32, which is not what the Lua walk reads.
+	typedef struct {
+		double value, min, max;
+		uint32_t slide;
+	} wl_solver_slider;
+
+	// One slot of the solve's explicit stack, one slot per level of the tree: what the Lua
+	// walk keeps in its separate solve* arrays, in one struct.
+	typedef struct {
+		uint32_t index;
+		int32_t cursor;
+		int32_t visible, autoCount, placed;
+		uint8_t phase, mainSet, mainRow, row;
+		double parentWidth, parentHeight;
+		double main;
+		double width, height;
+		double contentWidth, contentHeight;
+		double containerMain, containerCross;
+		double autoMain;
+		double totalMain;
+		double offset, spacing;
+		double aux;
+	} wl_solver_level;
+]]
+
 -- The two structs have to agree, field for field and type for type, for as many bytes as a node
 -- copies: a field added to one and not the other would have every node reading a style's worth of
 -- memory that does not line up, which shows up as a screen that draws nonsense. Checked once, at
@@ -180,6 +210,49 @@ local recordArray = ffi.typeof("wl_record[?]")
 local DIFF_DEBUG = os.getenv("WL_DIFF_DEBUG") ~= nil
 local NODE_SIZE = assert(ffi.sizeof("wl_node"))
 local RECORD_SIZE = assert(ffi.sizeof("wl_record"))
+
+-- The C build and solve are optional: wonderland works without the package, without a C
+-- compiler, or with a library whose struct layout this file's cdef does not agree with, and
+-- any of those leaves the build and solve in Lua. The package loads itself behind the
+-- `native` feature in lde.json; see native/src/init.lua for the layout check that can
+-- refuse it.
+local okNative, nativeModule = pcall(require, "wonderland-native")
+---@type fun(nodes: ffi.ptr<wonderland.Node>, childIndices: ffi.ptr<ffi.uint32_t>, bars: ffi.ptr<wl_bar>, sliders: ffi.ptr<wl_solver_slider>, levels: ffi.ptr<wl_solver_level>, root: number, width: number, height: number, capacity: number)?
+local nativeSolve = nil
+---@type fun(nodes: ffi.ptr<wonderland.Node>, childIndices: ffi.ptr<ffi.uint32_t>, bars: ffi.ptr<wl_bar>, records: ffi.ptr<wl_record>, styles: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, runInfo: ffi.ptr<unknown>, runCount: number, rootElement: number, elementCount: number, buildElement: ffi.ptr<ffi.uint32_t>, buildParent: ffi.ptr<ffi.uint32_t>, buildSlot: ffi.ptr<ffi.uint32_t>, out: ffi.ptr<ffi.uint32_t>, runNodes: ffi.ptr<ffi.uint32_t>, runHandles: ffi.ptr<ffi.uint32_t>, capacity: number)?
+local nativeBuild = nil
+---@type (fun(nodes: ffi.ptr<wonderland.Node>, childIndices: ffi.ptr<ffi.uint32_t>, blocks: ffi.ptr<unknown>, elementCount: number, markIndex: ffi.ptr<ffi.uint32_t>, markX: ffi.ptr<ffi.double>, markY: ffi.ptr<ffi.double>, markZ: ffi.ptr<ffi.int32_t>, hitElement: ffi.ptr<ffi.uint32_t>, hitZ: ffi.ptr<ffi.int32_t>, hitOrder: ffi.ptr<ffi.uint32_t>, hitStyles: ffi.ptr<ffi.uint8_t>, pointerHovered: ffi.ptr<ffi.uint32_t>, out: ffi.ptr<ffi.double>, index: number, x: number, y: number, parentX: number, parentY: number, pressed: number, capacity: number))?
+local nativeMark = nil
+if okNative and type(nativeModule) == "table" then
+	if type(nativeModule.solve) == "function" then
+		nativeSolve = nativeModule.solve
+	end
+
+	if type(nativeModule.build) == "function" then
+		nativeBuild = nativeModule.build
+	end
+
+	if type(nativeModule.mark) == "function" then
+		nativeMark = nativeModule.mark
+	end
+end
+
+local NATIVE_ENV = os.getenv("WL_NATIVE")
+-- WL_NATIVE=1 forces the C build and solve when the library is loaded, for tests and
+-- measurement; WL_NATIVE=0 keeps the Lua build and solve even with the JIT off. Unset is
+-- the frame path: a C stage that was measured faster than the JIT-compiled Lua walk runs
+-- in both modes, and one that was not stays with the JIT's Lua walk.
+local FORCE_NATIVE = NATIVE_ENV == "1"
+local DISABLE_NATIVE = NATIVE_ENV == "0"
+
+-- With the JIT on, the C build and solve are still faster than the compiled Lua walks in
+-- bench/scroll.lua (six alternating runs): the layout build 0.52 against 0.75 ms
+-- (STAGE=layout), the build and solve 0.82 against 1.63 ms (STAGE=solve), and the whole
+-- draw 1.51 against 2.36 ms (STAGE=draw). Both stages are therefore chosen with the JIT on
+-- as well; the two flags stay separate in case one is measured slower.
+local NATIVE_BUILD_UNDER_JIT = true
+local NATIVE_SOLVE_UNDER_JIT = true
+local NATIVE_MARK_UNDER_JIT = true
 
 --- A position is put on a whole pixel. Glyph quads are exactly as wide as their ink, so
 --- one that starts halfway across a pixel loses its last column, and a background edge
@@ -293,6 +366,13 @@ local layout = {}
 ---@class wonderland.layout
 ---@field new fun(capacity: number?): wonderland.Layout.Screen
 ---@field screen fun(element: wonderland.Element, width: number, height: number): wonderland.Layout.Screen
+---@field buildLua fun(screen: wonderland.Layout.Screen, element: wonderland.Element): number # The Lua build, for the equivalence test
+---@field buildNative (fun(screen: wonderland.Layout.Screen, element: wonderland.Element): number)? # The C build, when the package loaded
+---@field solveLua fun(screen: wonderland.Layout.Screen, root: number, width: number, height: number) # The Lua solve, for the equivalence test
+---@field solveNative (fun(screen: wonderland.Layout.Screen, root: number, width: number, height: number))? # The C solve, when the package loaded
+---@field markLua fun(screen: wonderland.Layout.Screen, index: number, x: number, y: number, parentX: number, parentY: number, pressed: boolean): boolean, number, number # The Lua pointer walk, for the equivalence test
+---@field markNative (fun(screen: wonderland.Layout.Screen, index: number, x: number, y: number, parentX: number, parentY: number, pressed: boolean): boolean, number, number)? # The C pointer walk, when the package loaded
+---@field native fun(): wonderland.Layout.NativeStages # Which stages run in C right now
 
 ---@class wonderland.Layout.Screen
 ---@field nodes ffi.ptr<wonderland.Node> # The node array itself
@@ -335,6 +415,13 @@ local layout = {}
 ---@field solveSpacing ffi.ptr<ffi.double>
 ---@field solvePlaced ffi.ptr<ffi.int32_t>
 ---@field solveAux ffi.ptr<ffi.double>
+---@field solveSliders ffi.ptr<wl_solver_slider> # The C solve's per-node slider inputs, grown with the nodes
+---@field solveSliderRefs wl_solver_slider[] # Those as references, read once per node like `refs`
+---@field solveLevels ffi.ptr<wl_solver_level> # And its stack, one slot a level of the tree
+---@field buildOut ffi.ptr<ffi.uint32_t> # The C build's results: node count, child count, root, run node count
+---@field markOut ffi.ptr<ffi.double> # And the C pointer walk's results: marked, count, key, tag
+---@field runNodes ffi.ptr<ffi.uint32_t> # The nodes the C build gave a run, and the handles of those runs
+---@field runHandles ffi.ptr<ffi.uint32_t>
 ---@field markIndex ffi.ptr<ffi.uint32_t> # And the stack the pointer is marked down: a node and its place
 ---@field markX ffi.ptr<ffi.double>
 ---@field markY ffi.ptr<ffi.double>
@@ -396,6 +483,19 @@ local function allocateStacks(screen, capacity)
 	screen.solvePlaced = ffi.new("int32_t[?]", capacity)
 	screen.solveAux = ffi.new("double[?]", capacity)
 
+	if nativeSolve ~= nil then
+		local sliders = ffi.new("wl_solver_slider[?]", capacity)
+		local sliderRefs = {}
+
+		screen.solveSliders = sliders
+		screen.solveSliderRefs = sliderRefs
+		screen.solveLevels = ffi.new("wl_solver_level[?]", capacity)
+
+		for at = 1, capacity do
+			sliderRefs[at] = sliders[at - 1]
+		end
+	end
+
 	screen.markIndex = ffi.new("uint32_t[?]", capacity)
 	screen.markX = ffi.new("double[?]", capacity)
 	screen.markY = ffi.new("double[?]", capacity)
@@ -409,6 +509,10 @@ local function allocateStacks(screen, capacity)
 	screen.buildElement = ffi.new("uint32_t[?]", capacity)
 	screen.buildParent = ffi.new("uint32_t[?]", capacity)
 	screen.buildSlot = ffi.new("uint32_t[?]", capacity)
+	screen.buildOut = ffi.new("uint32_t[?]", 4)
+	screen.markOut = ffi.new("double[?]", 4)
+	screen.runNodes = ffi.new("uint32_t[?]", capacity)
+	screen.runHandles = ffi.new("uint32_t[?]", capacity)
 end
 
 --- A screen's storage, kept between repaints and grown when a bigger screen arrives.
@@ -1352,6 +1456,40 @@ local function solveTree(screen, root, width, height)
 	end
 end
 
+--- The C solve: the same tree, solved directly on the nodes. The slider inputs are read
+--- from the live elements just before the call because the frame's records keep them as
+--- float32, while the arithmetic reads the doubles the element holds.
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param width number
+---@param height number
+local function solveNativeTree(screen, root, width, height)
+	local refs = screen.refs
+	local nodes = screen.nodes
+	local sliders = screen.solveSliders
+	local sliderRefs = screen.solveSliderRefs
+	local count = screen.count
+
+	for at = 1, count do
+		local node = refs[at]
+		if node == nil then error("a node on the solve stack is missing") end
+		local element = pointers[node.element]
+		local slider = sliderRefs[at]
+		if slider == nil then error("the slider scratch is missing") end
+
+		if element ~= nil and bit.band(element.flags, SLIDE) ~= 0 then
+			slider.slide = 1
+			slider.value, slider.min, slider.max = element.sliderValue, element.min, element.max
+		else
+			slider.slide = 0
+		end
+	end
+
+	if nativeSolve == nil then error("the native solver was not loaded") end
+	nativeSolve(nodes, screen.childIndices, screen.bars, sliders, screen.solveLevels, root,
+		width, height, screen.capacity)
+end
+
 --- What the pointer is doing, worked out from the boxes the solve produced: everything the
 --- point is inside is hovered, so an element that has a box around others is hovered with them,
 --- and everything it is inside while the button is held is pressed.
@@ -1484,6 +1622,33 @@ local function markNode(screen, index, x, y, parentX, parentY, pressed)
 	return marked, hoverCount * 0x100000000 + hoverSum, hoverTag
 end
 
+--- The pointer walk in C: the same boxes and marks, over the FFI arrays directly. The
+--- element arena's blocks and count are read here, since C has no table to dereference.
+---@param screen wonderland.Layout.Screen
+---@param index number
+---@param x number
+---@param y number
+---@param parentX number
+---@param parentY number
+---@param pressed boolean
+---@return boolean marked
+---@return number hoverKey
+---@return number hoverTag
+local function markNativeTree(screen, index, x, y, parentX, parentY, pressed)
+	if nativeMark == nil then error("the native pointer walk was not loaded") end
+
+	local out = screen.markOut
+	nativeMark(screen.nodes, screen.childIndices, wonderlandElement.blockPtrs,
+		wonderlandElement.count(), screen.markIndex, screen.markX, screen.markY, screen.markZ,
+		screen.markHitElement, screen.markHitZ, screen.markHitOrder, screen.markHitStyles,
+		screen.pointerHovered, out, index, x, y, parentX, parentY, pressed and 1 or 0,
+		screen.capacity)
+
+	screen.hoverCount = out[1]
+
+	return out[0] ~= 0, out[2], out[3]
+end
+
 --- Solves the screen, and works out whether anything about it actually changed.
 ---
 --- What a frame was built from is one flat array of plain data -- a record a node, holding the
@@ -1504,7 +1669,12 @@ end
 ---@return wonderland.Layout.Screen
 function Screen:solve(width, height, provisional)
 	if self.root ~= 0 then
-		solveTree(self, self.root, width, height)
+		if nativeSolve ~= nil and not DISABLE_NATIVE
+			and (FORCE_NATIVE or NATIVE_SOLVE_UNDER_JIT or not jit.status()) then
+			solveNativeTree(self, self.root, width, height)
+		else
+			solveTree(self, self.root, width, height)
+		end
 	end
 
 	if provisional then
@@ -1607,9 +1777,12 @@ local function countElements(element, limit)
 	return total
 end
 
+--- Builds the nodes with the Lua walk: what the JIT compiles a frame's build to, and the
+--- reference the native build is compared against.
+---@param screen wonderland.Layout.Screen
 ---@param element wonderland.Element
 ---@return number # The root node
-function Screen:fromElement(element)
+local function buildLuaTree(screen, element)
 	-- The style array is taken again here, since a screen built a moment ago may have
 	-- interned a style it did not have and moved it.
 	styleArena = style.arena
@@ -1617,16 +1790,65 @@ function Screen:fromElement(element)
 
 	-- Room is taken before anything is written: growing the array moves it, and a node
 	-- held across the move would be written into memory that is no longer the screen.
-	self:reserve(countElements(element, wonderlandElement.count()))
+	screen:reserve(countElements(element, wonderlandElement.count()))
 
-	self.count = 0
-	self.childCount = 0
+	screen.count = 0
+	screen.childCount = 0
+	screen.root = screen:build(element, nil, nil, nil, nil, nil)
 
-	self:build(element, nil, nil, nil, nil, nil)
+	return screen.root
+end
 
-	self.root = 1
+--- Builds the nodes with the C build: the same nodes, records, bars and child indices,
+--- with the screen's runs mapping filled by a small Lua pass over the text nodes the C
+--- build reports (C cannot write a Lua table). The node and child counts live in Lua
+--- fields C cannot write, so the build returns them through its scratch array.
+---@param screen wonderland.Layout.Screen
+---@param element wonderland.Element
+---@return number # The root node
+local function buildNativeTree(screen, element)
+	if nativeBuild == nil then error("the native build was not loaded") end
 
-	return self.root
+	styleArena = style.arena
+	styleRefs = style.refs
+
+	local elementCount = wonderlandElement.count()
+	screen:reserve(countElements(element, elementCount))
+
+	screen.count = 0
+	screen.childCount = 0
+
+	local out = screen.buildOut
+	nativeBuild(screen.nodes, screen.childIndices, screen.bars, screen.records,
+		styleArena, wonderlandElement.blockPtrs, wonderlandElement.runInfo,
+		wonderlandElement.runCount(), element.index, elementCount,
+		screen.buildElement, screen.buildParent, screen.buildSlot,
+		out, screen.runNodes, screen.runHandles, screen.capacity)
+
+	local count, childCount, root, runCount = out[0], out[1], out[2], out[3]
+	screen.count = count
+	screen.childCount = childCount
+	screen.root = root
+
+	local runNodes, runHandles = screen.runNodes, screen.runHandles
+	local screenRuns = screen.runs
+
+	for at = 1, runCount do
+		screenRuns[runNodes[at - 1]] = runs[runHandles[at - 1]]
+	end
+
+	return root
+end
+
+---@param element wonderland.Element
+---@return number # The root node
+function Screen:fromElement(element)
+	if nativeBuild ~= nil and not DISABLE_NATIVE
+		and (FORCE_NATIVE or NATIVE_BUILD_UNDER_JIT or not jit.status()) then
+		return buildNativeTree(self, element)
+	end
+
+	return buildLuaTree(self, element)
 end
 
 --- What is under the pointer, and whether it is drawn differently for it. What it marked is left
@@ -1643,6 +1865,11 @@ function Screen:markPointer(x, y, pressed)
 		self.hoverCount = 0
 
 		return false, 0, 0
+	end
+
+	if nativeMark ~= nil and not DISABLE_NATIVE
+		and (FORCE_NATIVE or NATIVE_MARK_UNDER_JIT or not jit.status()) then
+		return markNativeTree(self, self.root, x, y, 0, 0, pressed)
 	end
 
 	return markNode(self, self.root, x, y, 0, 0, pressed)
@@ -1680,6 +1907,42 @@ function layout.screen(element, width, height)
 	screen:solve(width, height)
 
 	return screen
+end
+
+---@class wonderland.Layout.NativeStages
+---@field build boolean
+---@field solve boolean
+---@field hit boolean
+
+--- Which layout stages run in C right now: the loaded package, the `WL_NATIVE` override and
+--- whether the compiled Lua path is what the dispatch is choosing over. Asked by the debug
+--- overlay so a run can say what it is doing without depending on the flags that picked it.
+---@return wonderland.Layout.NativeStages
+function layout.native()
+	local jitOn = jit.status()
+	return {
+		build = nativeBuild ~= nil and not DISABLE_NATIVE
+			and (FORCE_NATIVE or NATIVE_BUILD_UNDER_JIT or not jitOn),
+		solve = nativeSolve ~= nil and not DISABLE_NATIVE
+			and (FORCE_NATIVE or NATIVE_SOLVE_UNDER_JIT or not jitOn),
+		hit = nativeMark ~= nil and not DISABLE_NATIVE
+			and (FORCE_NATIVE or NATIVE_MARK_UNDER_JIT or not jitOn),
+	}
+end
+
+-- The builds and solves, exposed so the equivalence test can compare them without
+-- depending on which path the JIT state switches the dispatch to.
+layout.buildLua = buildLuaTree
+if nativeBuild ~= nil then
+	layout.buildNative = buildNativeTree
+end
+layout.solveLua = solveTree
+if nativeSolve ~= nil then
+	layout.solveNative = solveNativeTree
+end
+layout.markLua = markNode
+if nativeMark ~= nil then
+	layout.markNative = markNativeTree
 end
 
 return layout

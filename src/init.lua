@@ -13,6 +13,7 @@
 --
 --   wonderland.div       make an element
 --   wonderland.text      make a line of text
+--   wonderland.memo      reuse a subtree built last frame when its key and version are unchanged
 --   wonderland.sty       make a style
 --   wonderland.Layout    lay a screen of elements out, with no window needed
 --   wonderland.Element   the type those builders make
@@ -37,6 +38,7 @@ local embedded = require("wonderland.font.embedded")
 ---@class wonderland
 ---@field div fun(): wonderland.Element
 ---@field text fun(value: string): wonderland.Element
+---@field memo fun(key: wonderland.MemoKey, version: unknown, build: fun(): wonderland.IntoElement): wonderland.Element
 ---@field sty fun(): wonderland.StyleBuilder
 ---@field Layout wonderland.layout
 ---@field Element wonderland.Element
@@ -50,6 +52,7 @@ local embedded = require("wonderland.font.embedded")
 local wonderland = {
 	div = element.div,
 	text = element.text,
+	memo = element.memo,
 	sty = style.new,
 
 	Layout = require("wonderland.layout"),

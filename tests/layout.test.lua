@@ -587,3 +587,415 @@ test.it("a pointer walk leaves out what a box that takes the pointer covers", fu
 	test.equal(screen.hoverCount, 1, "only the box that takes the pointer is under it")
 	test.equal(screen.pointerHovered[1], over.index, "and it is the one that covers the rest")
 end)
+
+local LayoutPlugin = require("wonderland.plugin.layout")
+
+---@class CutFont
+---@field getRun fun(self: CutFont, text: string, maxWidth: number?): wonderland.font.Run
+
+---@class CutTextPlugin
+---@field measure fun(self: CutTextPlugin, element: wonderland.Element): wonderland.Element
+
+---@class CutFontManager
+---@field get fun(self: CutFontManager, id: number): CutFont
+
+---@param whole wonderland.font.Run
+---@param cut wonderland.font.Run
+---@return CutFont
+local function aCutFont(whole, cut)
+	return {
+		---@param self CutFont
+		---@param text string
+		---@param maxWidth number?
+		---@return wonderland.font.Run
+		getRun = function(self, text, maxWidth)
+			if maxWidth ~= nil and maxWidth < whole.width then
+				return cut
+			end
+
+			return whole
+		end,
+	}
+end
+
+--- A frame of the layout plugin, with a font manager that cuts by the width it is asked for, and
+--- a count of how many times the screen was solved.
+---@param view fun(): wonderland.Element
+---@param font CutFont
+---@param width number
+---@param height number
+---@return wonderland.Layout.Screen screen
+---@return { solves: number } counts
+local function cuttingFrame(view, font, width, height)
+	local screen = layout.new()
+	local counts = { solves = 0 }
+	local solve = screen.solve
+
+	---@param self wonderland.Layout.Screen
+	---@param w number
+	---@param h number
+	---@return wonderland.Layout.Screen
+	local counted = function(self, w, h)
+		counts.solves = counts.solves + 1
+		return solve(self, w, h)
+	end
+	screen.solve = counted
+
+	---@type wonderland.plugin.Layout
+	local plugin = setmetatable({}, LayoutPlugin)
+	rawset(plugin, "contexts", {})
+	rawset(plugin, "view", view)
+	rawset(plugin, "textPlugin", {
+		---@param self CutTextPlugin
+		---@param element wonderland.Element
+		---@return wonderland.Element
+		measure = function(self, element)
+			return element
+		end,
+	})
+	rawset(plugin, "renderPlugin", {
+		size = function()
+			return width, height
+		end,
+		sharedResources = {
+			fontManager = {
+				---@param self CutFontManager
+				---@param id number
+				---@return CutFont
+				get = function(self, id)
+					return font
+				end,
+			},
+		},
+	})
+
+	---@type wonderland.RenderWindow
+	local window = { width = width, height = height }
+	---@type table<number, number>
+	local hoverElements = {}
+	plugin.contexts[window] = {
+		window = window,
+		screen = screen,
+		hoverElements = hoverElements,
+		cursorPos = 0,
+		lastPressX = 0,
+		lastPressY = 0,
+	}
+	plugin:refreshView(window)
+
+	return screen, counts
+end
+
+-- A cut line only changes what is drawn when the box it is in has a width of its own: the solve
+-- is told the same width again, and solving once more would put the same boxes back.
+test.it("a cut line in a box of fixed width is drawn cut without solving again", function()
+	local whole = { width = 140, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 1 }
+	local cut = { width = 32, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 2 }
+
+	local screen, counts = cuttingFrame(function()
+		local line = text("a title far too long for a fixed box"):style(sty():w(40):ellipsis())
+		wonderlandElement.setRun(line, whole)
+		line.fontId = 1
+
+		return div():style(sty():w(200):h(20):row()):children(line, div():style(sty():w(30):h(16)))
+	end, aCutFont(whole, cut), 400, 300)
+
+	local line = child(screen, 1, 1)
+	local sibling = child(screen, 1, 2)
+
+	test.equal(counts.solves, 1, "a box whose width the style fixed is not solved again for its cut line")
+	test.truthy(screen.runs[line.run] == cut, "the line draws the cut run")
+	test.equal(line.width, 40, "and keeps the width its style gave it")
+	test.equal(sibling.x, 40, "so the box beside it stays where it was")
+
+	local saved = {}
+	for index = 1, screen.count do
+		local node = screen:node(index)
+		saved[index] = { node.x, node.y, node.width, node.height }
+	end
+
+	local solve = screen.solve
+	solve(screen, 400, 300)
+
+	for index = 1, screen.count do
+		local node = screen:node(index)
+		local at = assert(saved[index])
+		test.equal(node.x, at[1], "the always-solved path has the same x at node " .. index)
+		test.equal(node.y, at[2], "and the same y")
+		test.equal(node.width, at[3], "and the same width")
+		test.equal(node.height, at[4], "and the same height")
+	end
+end)
+
+-- A line with no width of its own takes its width from the line it draws, so cutting it changes
+-- the box and the row beside it has to be solved again to sit against the cut line's end.
+test.it("a cut line with no width of its own moves the box beside it", function()
+	local whole = { width = 300, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 3 }
+	local cut = { width = 64, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 4 }
+	local duration = { width = 24, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 5 }
+
+	local screen, counts = cuttingFrame(function()
+		local line = text("a title far too long for the row"):style(sty():ellipsis())
+		wonderlandElement.setRun(line, whole)
+		line.fontId = 1
+
+		local time = text("3:21")
+		wonderlandElement.setRun(time, duration)
+		time.fontId = 1
+
+		return div():style(sty():w(100):h(20):row()):children(line, time)
+	end, aCutFont(whole, cut), 400, 300)
+
+	local line = child(screen, 1, 1)
+	local time = child(screen, 1, 2)
+
+	test.equal(counts.solves, 2, "a box whose width came from the line is solved again")
+	test.truthy(screen.runs[line.run] == cut, "the line draws the cut run")
+	test.equal(line.width, 64, "and the box took the width of that line")
+	test.equal(time.x, 64, "so the duration beside it sits at the cut line's end")
+
+	local saved = {}
+	for index = 1, screen.count do
+		local node = screen:node(index)
+		saved[index] = { node.x, node.y, node.width, node.height }
+	end
+
+	local solve = screen.solve
+	solve(screen, 400, 300)
+
+	for index = 1, screen.count do
+		local node = screen:node(index)
+		local at = assert(saved[index])
+		test.equal(node.x, at[1], "the always-solved path has the same x at node " .. index)
+		test.equal(node.y, at[2], "and the same y")
+		test.equal(node.width, at[3], "and the same width")
+		test.equal(node.height, at[4], "and the same height")
+	end
+end)
+
+---@class CutCacheFont
+---@field cutCalls number
+---@field getRun fun(self: CutCacheFont, text: string, maxWidth: number?): wonderland.font.Run
+
+--- A font whose lines are deterministic functions of the text and the room they are cut to,
+--- like a real font's run cache, and which counts the cuts it is asked for.
+---@return CutCacheFont
+local function measurableCutFont()
+	local wholeRuns = {}
+	local cutRuns = {}
+	local calls = 0
+	local nextId = 0
+
+	---@param width number
+	---@return wonderland.font.Run
+	local function newRun(width)
+		nextId = nextId + 1
+
+		return {
+			width = width,
+			height = 16,
+			lineCount = 1,
+			lines = nil,
+			glyphs = nil,
+			count = 0,
+			id = nextId,
+		}
+	end
+
+	---@param text string
+	---@return wonderland.font.Run
+	local function wholeOf(text)
+		local run = wholeRuns[text]
+		if run == nil then
+			run = newRun(#text * 8 + 8)
+			wholeRuns[text] = run
+		end
+		return run
+	end
+
+	---@param self CutCacheFont
+	---@param text string
+	---@param maxWidth number?
+	---@return wonderland.font.Run
+	local function getRun(self, text, maxWidth)
+		if maxWidth == nil then
+			return wholeOf(text)
+		end
+
+		calls = calls + 1
+		self.cutCalls = calls
+
+		local whole = wholeOf(text)
+		if whole.width <= maxWidth then
+			return whole
+		end
+
+		local key = string.format("%s\1%.2f", text, maxWidth)
+		local run = cutRuns[key]
+		if run == nil then
+			run = newRun(maxWidth)
+			cutRuns[key] = run
+		end
+		return run
+	end
+
+	---@type CutCacheFont
+	local font = { cutCalls = 0, getRun = getRun }
+
+	return font
+end
+
+---@class CutCacheFrameSpec
+---@field width number
+---@field text string
+---@field fixed boolean?
+---@field ellipsis boolean?
+
+---@param spec CutCacheFrameSpec
+---@param font CutCacheFont
+---@return wonderland.Element
+local function cutCacheTree(spec, font)
+	local lineStyle = sty():fg("#ffffff")
+	if spec.fixed then lineStyle:w(72):h(20) end
+	if spec.ellipsis then lineStyle:ellipsis() end
+
+	local line = text(spec.text):style(lineStyle)
+	wonderlandElement.setRun(line, font:getRun(spec.text))
+	line.fontId = 1
+
+	local time = text("3:21"):style(sty():fg("#cccccc"))
+	wonderlandElement.setRun(time, font:getRun("3:21"))
+	time.fontId = 1
+
+	return div():style(sty():row():size(spec.width, 40):pad(4)):children(line, time)
+end
+
+---@class CutCacheSnapshot
+---@field moved boolean
+---@field count number
+---@field childCount number
+---@field nodes table<number, number[]>
+---@field runs table<number, number>
+
+---@param screen wonderland.Layout.Screen
+---@param moved boolean
+---@return CutCacheSnapshot
+local function cutCacheSnapshot(screen, moved)
+	---@type table<number, number[]>
+	local nodes = {}
+	---@type table<number, number>
+	local runs = {}
+
+	for at = 1, screen.count do
+		local node = screen:node(at)
+		nodes[at] = {
+			node.x, node.y, node.width, node.height, node.widthUnit, node.wantWidth,
+			node.run, node.runId, node.styleFlags, node.direction, node.firstChild, node.childCount,
+		}
+
+		local run = screen.runs[at]
+		runs[at] = run ~= nil and run.id or 0
+	end
+
+	return { moved = moved, nodes = nodes, runs = runs, count = screen.count, childCount = screen.childCount }
+end
+
+---@param left CutCacheSnapshot
+---@param right CutCacheSnapshot
+---@param name string
+local function compareCutCacheSnapshots(left, right, name)
+	test.equal(left.moved, right.moved, name .. ": moved")
+	test.equal(left.count, right.count, name .. ": node count")
+	test.equal(left.childCount, right.childCount, name .. ": child count")
+
+	for at = 1, left.count do
+		local lNode, rNode = assert(left.nodes[at]), assert(right.nodes[at])
+		for field = 1, 12 do
+			test.equal(lNode[field], rNode[field], name .. ": node " .. at .. " field " .. field)
+		end
+		test.equal(left.runs[at], right.runs[at], name .. ": run at node " .. at)
+	end
+end
+
+-- A frame that cuts the same lines in the same room reads its last cuts back instead of
+-- asking the font again; a frame whose width, text or style changed cuts them again and
+-- comes out the same as measuring every line from scratch.
+test.it("cached and uncached cuts agree across changing frames", function()
+	local specs = {
+		{ width = 300, text = "a long title far too long", ellipsis = true },
+		{ width = 300, text = "a long title far too long", ellipsis = true },
+		{ width = 220, text = "a long title far too long", ellipsis = true },
+		{ width = 300, text = "a long title far too long", ellipsis = true },
+		{ width = 300, text = "another long title entirely", ellipsis = true },
+		{ width = 300, text = "another long title entirely", fixed = true, ellipsis = true },
+		{ width = 300, text = "another long title entirely", fixed = true, ellipsis = true },
+		{ width = 300, text = "another long title entirely", ellipsis = false },
+		{ width = 300, text = "another long title entirely", ellipsis = true },
+		{ width = 300, text = "another long title entirely", ellipsis = true },
+		{ width = 500, text = "short", ellipsis = true },
+		{ width = 500, text = "short", ellipsis = true },
+	}
+
+	local font = measurableCutFont()
+	local cached = setmetatable({}, LayoutPlugin)
+	local uncached = setmetatable({}, LayoutPlugin)
+	local manager = { get = function() return font end }
+	rawset(cached, "renderPlugin", { sharedResources = { fontManager = manager } })
+	rawset(uncached, "renderPlugin", { sharedResources = { fontManager = manager } })
+	local cachedScreen = layout.new()
+	local uncachedScreen = layout.new()
+	local cachedTotal, uncachedTotal = 0, 0
+
+	for frame, spec in ipairs(specs) do
+		wonderlandElement.beginFrame()
+
+		local cachedRoot = cutCacheTree(spec, font)
+		local uncachedRoot = cutCacheTree(spec, font)
+
+		cachedScreen:fromElement(cachedRoot)
+		cachedScreen:solve(spec.width, 40)
+		uncachedScreen:fromElement(uncachedRoot)
+		uncachedScreen:solve(spec.width, 40)
+
+		local before = font.cutCalls
+		local cachedMoved = cached:cutLines(cachedScreen, cachedScreen.root, spec.width)
+		local cachedCalls = font.cutCalls - before
+
+		before = font.cutCalls
+		local uncachedMoved = uncached:cutLines(uncachedScreen, uncachedScreen.root, spec.width, true)
+		local uncachedCalls = font.cutCalls - before
+
+		cachedTotal, uncachedTotal = cachedTotal + cachedCalls, uncachedTotal + uncachedCalls
+
+		if cachedMoved then
+			cachedScreen:solve(spec.width, 40)
+		end
+		if uncachedMoved then
+			uncachedScreen:solve(spec.width, 40)
+		end
+
+		compareCutCacheSnapshots(
+			cutCacheSnapshot(cachedScreen, cachedMoved),
+			cutCacheSnapshot(uncachedScreen, uncachedMoved),
+			"frame " .. frame
+		)
+
+		test.equal(cachedMoved, uncachedMoved, "frame " .. frame .. ": moved agrees")
+
+		if spec.ellipsis then
+			test.equal(uncachedCalls, 1, "frame " .. frame .. ": the uncached cut measures the line")
+
+			if frame > 1 then
+				local previous = assert(specs[frame - 1])
+				if previous.width == spec.width and previous.text == spec.text
+					and previous.fixed == spec.fixed and previous.ellipsis == spec.ellipsis then
+					test.equal(cachedCalls, 0, "frame " .. frame .. ": an unchanged line asks the font nothing")
+				end
+			end
+		else
+			test.equal(cachedCalls, 0, "frame " .. frame .. ": a line without an ellipsis is not cut")
+		end
+	end
+
+	test.greater(uncachedTotal, cachedTotal, "the cached frames ask the font for fewer cuts")
+end)

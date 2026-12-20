@@ -6,6 +6,22 @@ local utf8 = require("utf8")
 local wonderlandElement = require("wonderland.element")
 local time = require("wonderland.time")
 
+-- The C hover walk and cut cache are optional, the same way the layout's build and solve
+-- are: wonderland works without the package or with one whose struct layout does not
+-- agree with its cdef, and falls back to the Lua walk. WL_NATIVE forces or refuses it,
+-- the same as the layout dispatch.
+local okNative, nativeModule = pcall(require, "wonderland-native")
+---@type (fun(nodes: ffi.ptr<wonderland.Node>, childIndices: ffi.ptr<ffi.uint32_t>, blocks: ffi.ptr<unknown>, elementCount: number, stackIndex: ffi.ptr<ffi.uint32_t>, stackX: ffi.ptr<ffi.double>, stackY: ffi.ptr<ffi.double>, stackZ: ffi.ptr<ffi.int32_t>, hitIndex: ffi.ptr<ffi.uint32_t>, hitX: ffi.ptr<ffi.double>, hitY: ffi.ptr<ffi.double>, hitZ: ffi.ptr<ffi.int32_t>, hitOrder: ffi.ptr<ffi.uint32_t>, out: ffi.ptr<ffi.double>, root: number, x: number, y: number, capacity: number))?
+local nativeHover = nil
+if okNative and type(nativeModule) == "table" and type(nativeModule.hover) == "function" then
+	nativeHover = nativeModule.hover
+end
+
+local NATIVE_ENV = os.getenv("WL_NATIVE")
+local FORCE_NATIVE = NATIVE_ENV == "1"
+local DISABLE_NATIVE = NATIVE_ENV == "0"
+local NATIVE_HOVER_UNDER_JIT = true
+
 -- The elements of this frame, by the index a node holds, and the values an element can
 -- only name: a handler, the string it draws. Both are the same arrays every repaint.
 local pointers = wonderlandElement.pointers
@@ -172,6 +188,33 @@ local hoverHitY = ffi.new("double[?]", 256)
 local hoverHitZ = ffi.new("int32_t[?]", 256)
 local hoverHitOrder = ffi.new("uint32_t[?]", 256)
 local hoverCapacity = 256
+local hoverOut = ffi.new("double[?]", 3)
+
+--- Grows the hover walk's arrays to hold `needed` slots: one slot a box the walk is in, and
+--- one a box it found, a tree being no more boxes than the screen has.
+---@param needed number
+local function reserveHover(needed)
+	if needed <= hoverCapacity then
+		return
+	end
+
+	local capacity = hoverCapacity
+
+	while capacity < needed do
+		capacity = capacity * 2
+	end
+
+	hoverStackIndex = ffi.new("uint32_t[?]", capacity)
+	hoverStackX = ffi.new("double[?]", capacity)
+	hoverStackY = ffi.new("double[?]", capacity)
+	hoverStackZ = ffi.new("int32_t[?]", capacity)
+	hoverHitIndex = ffi.new("uint32_t[?]", capacity)
+	hoverHitX = ffi.new("double[?]", capacity)
+	hoverHitY = ffi.new("double[?]", capacity)
+	hoverHitZ = ffi.new("int32_t[?]", capacity)
+	hoverHitOrder = ffi.new("uint32_t[?]", capacity)
+	hoverCapacity = capacity
+end
 
 --- The boxes a point is inside, as numbers rather than a table of hits: the walk leaves them in
 --- `hoverHit*`, in the order the painter reaches them, and what paints over what -- and so what a
@@ -190,29 +233,10 @@ local hoverCapacity = 256
 ---@return number hits
 ---@return number blockZ # The z of the box that takes the pointer, nought with none
 ---@return number blockOrder
-local function collectHover(screen, root, x, y)
+local function collectHoverLua(screen, root, x, y)
 	-- One slot a box the walk is in, and one a box it found: a tree is no more boxes than the
 	-- screen has, so a bigger one grows both arrays.
-	local needed = screen.count + 1
-
-	if needed > hoverCapacity then
-		local capacity = hoverCapacity
-
-		while capacity < needed do
-			capacity = capacity * 2
-		end
-
-		hoverStackIndex = ffi.new("uint32_t[?]", capacity)
-		hoverStackX = ffi.new("double[?]", capacity)
-		hoverStackY = ffi.new("double[?]", capacity)
-		hoverStackZ = ffi.new("int32_t[?]", capacity)
-		hoverHitIndex = ffi.new("uint32_t[?]", capacity)
-		hoverHitX = ffi.new("double[?]", capacity)
-		hoverHitY = ffi.new("double[?]", capacity)
-		hoverHitZ = ffi.new("int32_t[?]", capacity)
-		hoverHitOrder = ffi.new("uint32_t[?]", capacity)
-		hoverCapacity = capacity
-	end
+	reserveHover(screen.count + 1)
 
 	local refs, childIndices = screen.refs, screen.childIndices
 	local stackIndex, stackX = hoverStackIndex, hoverStackX
@@ -271,6 +295,45 @@ local function collectHover(screen, root, x, y)
 	end
 
 	return hits, blockZ, blockOrder
+end
+
+--- The hover walk in C: the same hits, in the same order, over the FFI arrays directly. The
+--- element arena's blocks and count are read here, since C has no table to dereference.
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param x number
+---@param y number
+---@return number hits
+---@return number blockZ
+---@return number blockOrder
+local function collectHoverNative(screen, root, x, y)
+	if nativeHover == nil then error("the native hover walk was not loaded") end
+	reserveHover(screen.count + 1)
+
+	local out = hoverOut
+	nativeHover(screen.nodes, screen.childIndices, wonderlandElement.blockPtrs,
+		wonderlandElement.count(), hoverStackIndex, hoverStackX, hoverStackY, hoverStackZ,
+		hoverHitIndex, hoverHitX, hoverHitY, hoverHitZ, hoverHitOrder, out, root, x, y,
+		hoverCapacity)
+
+	return out[0], out[1], out[2]
+end
+
+--- What the pointer is over, by the walk the layout dispatch picks.
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param x number
+---@param y number
+---@return number hits
+---@return number blockZ
+---@return number blockOrder
+local function collectHover(screen, root, x, y)
+	if nativeHover ~= nil and not DISABLE_NATIVE
+		and (FORCE_NATIVE or NATIVE_HOVER_UNDER_JIT or not jit.status()) then
+		return collectHoverNative(screen, root, x, y)
+	end
+
+	return collectHoverLua(screen, root, x, y)
 end
 
 --- The chain of boxes a point is inside, from the one at the root to the innermost one that
@@ -511,6 +574,7 @@ end
 ---@field key fun(self: wonderland.plugin.Layout<Message>, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string): Message | wonderland.plugin.Layout.Internal?
 ---@field keyRepeatDelay number # The wait before a held key repeats, in seconds
 ---@field keyRepeatInterval number # And the time between the repeats after it, nought for none of them
+---@field cutCache table<wonderland.Layout.Screen, table<number, wonderland.plugin.Layout.Cut>> # The last cut line per node, by screen
 local Layout = {}
 Layout.__index = Layout
 
@@ -525,6 +589,7 @@ function Layout.new(view, textPlugin, renderPlugin) ---@return wonderland.plugin
 	contexts = {},
 	textPlugin = textPlugin,
 	renderPlugin = renderPlugin,
+	cutCache = {},
 	keyRepeatDelay = KEY_REPEAT_DELAY,
 	keyRepeatInterval = KEY_REPEAT_INTERVAL,
 	}, Layout)
@@ -759,8 +824,9 @@ function Layout:refreshView(window)
 
 	-- A line too wide for the room it has is cut to that room, which is a question only the solve
 	-- can answer: how much room a box has is what the layout worked out, and the line it holds was
-	-- measured before any of it. What a cut line is is part of what a node is, so the screen is
-	-- solved again -- the same solve, of boxes whose lines are now the ones they draw.
+	-- measured before any of it. A cut that only swaps the drawn line inside a box whose size it
+	-- already has changes no box, so the screen is solved again only when a cut took the size of
+	-- a node from the line, which puts what follows it somewhere else.
 	if self:cutLines(screen, assert(ctx.root), width) then
 		screen:solve(width, height)
 	end
@@ -789,6 +855,21 @@ local cutStackX = ffi.new("double[?]", 256)
 local cutStackY = ffi.new("double[?]", 256)
 local cutStackRight = ffi.new("double[?]", 256)
 local cutStackCapacity = 256
+local CUT_ELLIPSIS = style.PRESENT.ellipsis
+local CUT_WIDTH = style.PRESENT.width
+local CUT_ABS = style.ABS
+local CUT_STYLE_BITS = bit.bor(CUT_ELLIPSIS, CUT_WIDTH)
+
+-- One node's last cut line and what measured it: the whole line's run id, the room the
+-- cut was made in, the font it was measured in and the style bits the cut reads. A frame
+-- that builds the same line into the same room reads the cut run back rather than asking
+-- the font to look it up again.
+---@class wonderland.plugin.Layout.Cut
+---@field runId number
+---@field width number
+---@field font wonderland.font.Font
+---@field mask number
+---@field run wonderland.font.Run
 
 ---@param screen wonderland.Layout.Screen
 ---@param index number
@@ -796,7 +877,8 @@ local cutStackCapacity = 256
 ---@param parentY number
 ---@param right number # Where the room this node may use ends, absolute
 ---@param fontManager FontManager
-local function cutInto(screen, index, parentX, parentY, right, fontManager)
+---@param cache table<number, wonderland.plugin.Layout.Cut>? # The screen's last cuts, nil to measure every line
+local function cutInto(screen, index, parentX, parentY, right, fontManager, cache)
 	-- One slot a node, and a node can push all of its children at once, which is no more than the
 	-- nodes a screen has. The arrays are kept because a repaint cuts every frame.
 	local needed = screen.count + 1
@@ -824,37 +906,71 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager)
 	stackY[1] = parentY
 	stackRight[1] = right
 
-	local cut = false
+	local moved = false
+	local refs = screen.refs
+	local childIndices = screen.childIndices
+	local screenRuns = screen.runs
 
 	while top > 0 do
 		local at = stackIndex[top]
 		local givenX, givenY, room = stackX[top], stackY[top], stackRight[top]
 		top = top - 1
 
-		local node = screen:node(at)
+		local node = refs[at]
+		if node == nil then error("no node was built at that index") end
 		local x, y = givenX + node.x, givenY + node.y
+		local styleFlags = node.styleFlags
+		local nodeRun = node.run
+		local nodeWidth = node.width
+		local paddingRight = node.paddingRight
 
-		if node.run ~= 0 and bit.band(node.styleFlags, style.PRESENT.ellipsis) ~= 0 then
+		if nodeRun ~= 0 and bit.band(styleFlags, CUT_ELLIPSIS) ~= 0 then
 			local element = pointers[node.element]
 			if element == nil then error("the element of a text node is missing") end
 			local font = element.fontId ~= 0 and fontManager:get(element.fontId) or nil
 			local text = element.text ~= 0 and strings[element.text] or nil
-			local width = math.min(node.width, room - x) - node.paddingLeft - node.paddingRight
+			local width = math.min(nodeWidth, room - x) - node.paddingLeft - paddingRight
 
 			if font ~= nil and text ~= nil and width > 0 then
-				local run = font:getRun(text, width)
+				local run
+				local mask = bit.band(styleFlags, CUT_STYLE_BITS)
+				local runId = node.runId
+				---@type wonderland.plugin.Layout.Cut?
+				local cut = cache ~= nil and cache[at] or nil
 
-				if run ~= screen.runs[node.run] then
-					screen.runs[node.run] = run
+				if cut ~= nil and cut.runId == runId and cut.width == width
+					and cut.font == font and cut.mask == mask then
+					font.used = true
+					run = cut.run
+				else
+					run = font:getRun(text, width)
+
+					if cache ~= nil then
+						if cut == nil then
+							cut = {}
+							cache[at] = cut
+						end
+
+						cut.runId, cut.width, cut.font, cut.mask, cut.run =
+							runId, width, font, mask, run
+					end
+				end
+
+				if run ~= screenRuns[nodeRun] then
+					screenRuns[nodeRun] = run
 					node.runId = run.id
-					cut = true
 
 					-- A line that was cut is as wide as it was cut to, so that what comes after it
 					-- is placed against what is drawn rather than against what would not fit: the
 					-- row is solved again, and the duration beside a title moves to the title's new
-					-- end.
-					if bit.band(node.styleFlags, style.PRESENT.width) == 0 then
-						node.widthUnit, node.wantWidth = style.ABS, run.width
+					-- end. A box whose width the style fixed is the size it was, so its cut line
+					-- changes nothing the solve reads.
+					if bit.band(styleFlags, CUT_WIDTH) == 0 then
+						if node.widthUnit ~= CUT_ABS or node.wantWidth ~= run.width then
+							moved = true
+						end
+
+						node.widthUnit, node.wantWidth = CUT_ABS, run.width
 					end
 				end
 			end
@@ -862,17 +978,19 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager)
 
 		-- What is left for a child: the node's own content edge, and -- in a row -- the place the
 		-- next child was given, which is where this one stops being drawn over.
-		local contentRight = x + node.width - node.paddingRight
+		local contentRight = x + nodeWidth - paddingRight
 		local isRow = node.direction == 0
 		local count = node.childCount
 		local first = node.firstChild
 
 		for childAt = count - 1, 0, -1 do
-			local child = screen.childIndices[first + childAt - 1]
+			local child = childIndices[first + childAt - 1]
 			local limit = contentRight
 
 			if isRow and childAt < count - 1 then
-				limit = math.min(contentRight, x + screen:node(screen.childIndices[first + childAt]).x)
+				local nextNode = refs[childIndices[first + childAt]]
+				if nextNode == nil then error("no node was built at that index") end
+				limit = math.min(contentRight, x + nextNode.x)
 			end
 
 			top = top + 1
@@ -883,7 +1001,7 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager)
 		end
 	end
 
-	return cut
+	return moved
 end
 
 --- Lines too wide for the room they have, cut to it with an ellipsis where they were cut: what a
@@ -893,9 +1011,10 @@ end
 ---@param screen wonderland.Layout.Screen
 ---@param root number # The node the screen was built from
 ---@param width number # The window, which is the room the screen itself has
----@return boolean cut # Whether any line was, which is what wants the screen solved again
+---@param uncached boolean? # Measure every line rather than reusing the screen's last cut, for the equivalence test
+---@return boolean moved # Whether a cut changed a size the solve reads, which is what wants it solved again
 ---@param self wonderland.plugin.Layout
-function Layout:cutLines(screen, root, width)
+function Layout:cutLines(screen, root, width, uncached)
 	local shared = self.renderPlugin and self.renderPlugin.sharedResources
 	local fontManager = shared and shared.fontManager
 
@@ -903,7 +1022,23 @@ function Layout:cutLines(screen, root, width)
 		return false
 	end
 
-	return cutInto(screen, root, 0, 0, width, fontManager)
+	if uncached then
+		return cutInto(screen, root, 0, 0, width, fontManager, nil)
+	end
+
+	local caches = self.cutCache
+	if caches == nil then
+		caches = {}
+		self.cutCache = caches
+	end
+
+	local cache = caches[screen]
+	if cache == nil then
+		cache = {}
+		caches[screen] = cache
+	end
+
+	return cutInto(screen, root, 0, 0, width, fontManager, cache)
 end
 
 --- The size a screen of this window is solved at: the surface it is drawn into rather than the
@@ -2747,6 +2882,68 @@ function Layout:event(event)
 				return released(relX, relY, info.node.width, info.node.height, ctx.modifiers)
 			end
 		end
+	end
+end
+
+---@class wonderland.plugin.Layout.HoverWalk
+---@field hits number
+---@field blockZ number
+---@field blockOrder number
+---@field indexes number[]
+---@field xs number[]
+---@field ys number[]
+---@field zs number[]
+---@field orders number[]
+
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param x number
+---@param y number
+---@param walk fun(screen: wonderland.Layout.Screen, root: number, x: number, y: number): number, number, number
+---@return wonderland.plugin.Layout.HoverWalk
+local function hoverWalkResult(screen, root, x, y, walk)
+	local hits, blockZ, blockOrder = walk(screen, root, x, y)
+	local indexes, xs, ys, zs, orders = {}, {}, {}, {}, {}
+
+	for at = 1, hits do
+		indexes[at] = hoverHitIndex[at]
+		xs[at] = hoverHitX[at]
+		ys[at] = hoverHitY[at]
+		zs[at] = hoverHitZ[at]
+		orders[at] = hoverHitOrder[at]
+	end
+
+	return {
+		hits = hits,
+		blockZ = blockZ,
+		blockOrder = blockOrder,
+		indexes = indexes,
+		xs = xs,
+		ys = ys,
+		zs = zs,
+		orders = orders,
+	}
+end
+
+-- The Lua and C hover walks, exposed so the equivalence test can compare them without
+-- depending on which path the JIT state switches the dispatch to.
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param x number
+---@param y number
+---@return wonderland.plugin.Layout.HoverWalk
+function Layout.collectHoverLua(screen, root, x, y)
+	return hoverWalkResult(screen, root, x, y, collectHoverLua)
+end
+
+if nativeHover ~= nil then
+	---@param screen wonderland.Layout.Screen
+	---@param root number
+	---@param x number
+	---@param y number
+	---@return wonderland.plugin.Layout.HoverWalk
+	function Layout.collectHoverNative(screen, root, x, y)
+		return hoverWalkResult(screen, root, x, y, collectHoverNative)
 	end
 end
 

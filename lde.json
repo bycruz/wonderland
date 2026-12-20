@@ -22,7 +22,15 @@
 		},
 		"fs": {
 			"version": "^0.3.1"
+		},
+		"wonderland-native": {
+			"path": "./native",
+			"optional": true
 		}
+	},
+	"features": {
+		"default": ["native"],
+		"native": ["wonderland-native"]
 	},
 	"devDependencies": {
 		"lde-test": {

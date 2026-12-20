@@ -169,6 +169,32 @@ thousand of each. A screen whose list is long enough for that to matter builds t
 and `:hidden()`s the rest, or keeps its own window of them: what is off the end of the box is
 clipped away at draw time, which is not the same as not being built.
 
+## Memoizing subtrees
+
+A screen is built again every repaint, and a part of it that costs more to build than to copy can be
+kept from the frame before: `memo(key, version, build)` returns what `build` returned, and on later
+frames restores that subtree when the key was used last frame with an equal `version`. Something
+the builder reads that can change belongs in `version` -- the app's state, a theme, a scroll offset,
+the value of a slider. A value of any type works for either, and `==` is what versions are compared
+with.
+
+```lua
+local row = wonderland.memo("row-" .. index, item.version, function()
+	return div():style(ROW):children(text(item.title)):onClick(item)
+end)
+```
+
+Only what the builder makes can be kept: an element made outside the call and linked into the
+subtree leaves it built fresh. A subtree with a text input is never kept, since focus and typing are
+the frame's state, and runs are measured again as usual. A kept callback is still called every
+frame it draws -- a canvas is drawn from its callback -- so the callback must read the state the
+version stands for. Entries not used in a frame are let go at the next frame, which keeps what is
+kept to what is on screen.
+
+Run a test suite with `WL_MEMO_CHECK=1` to have every restored subtree built again into a scratch
+range and compared with what was restored; a version that misses an input raises an error naming
+the key and the first field that differs.
+
 ## Resizing
 
 A box that is dragged wider or taller says so with `:resize`, which is `:slider`'s idea again: the

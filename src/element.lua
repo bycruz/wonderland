@@ -46,6 +46,13 @@ ffi.cdef[[
 		uint32_t index;              // which element this is, from one
 		uint32_t frame;              // the frame it belongs to
 	} wl_element;
+
+	// A measured line, written when a run is pushed and read by the C build: what
+	// sizeToRun and a growing field need from a run without touching Lua memory.
+	typedef struct {
+		double width, height;
+		uint32_t id, lineCount;
+	} wl_run_info;
 ]]
 
 -- What state an element is in. A hover or press style is used in place of the base one,
@@ -204,6 +211,29 @@ element.Element = Element
 --- A function stored in the frame's handler array: a callback an element answers with.
 ---@alias wonderland.Element.Handler fun(...): unknown
 
+--- What a memo is keyed by: any value a Lua table takes as a key.
+---@alias wonderland.MemoKey string|number|boolean|table<unknown, unknown>|function
+
+-- One subtree kept between frames by `memo`: its elements as they were right after the
+-- builder returned, and the slices of this frame's values its handles point into.
+---@class wonderland.Element.MemoEntry
+---@field version unknown
+---@field usedFrame number
+---@field elements unknown
+---@field elementBase number
+---@field elementCount number
+---@field rootRel number
+---@field strings string[]
+---@field stringBase number
+---@field stringCount number
+---@field callbacks unknown[]
+---@field callbackBase number
+---@field callbackCount number
+---@field data unknown[]
+---@field dataBase number
+---@field dataCount number
+---@field isChecking boolean?
+
 -- The calls live in their own table rather than on the element: a table is what an ffi
 -- metatype is given for `__index`, and a field of a struct is read before it is asked
 -- for, which is what keeps `element.index` a number and not a call that answers for it.
@@ -226,10 +256,31 @@ local SHIFT, MASK = 9, BLOCK - 1
 local SIZE = assert(ffi.sizeof("wl_element"))
 
 local blocks = {}
+-- The blocks as pointers, in one array the C build can index: C cannot read the blocks out
+-- of a Lua table, and the blocks themselves never move.
+local blockPtrs = ffi.new("void *[?]", 8)
+local blockCapacity = 8
+element.blockPtrs = blockPtrs
 ---@type wonderland.Element[]
 local pointers = {} -- the elements of this frame, by index, which is what a node holds
 local count = 0
 local frame = 1
+-- The highest slot the arena has ever handed out a reference for: below this every slot in
+-- `pointers` and every block is there, which is what lets a memo restore skip checking them.
+local pointerCount = 0
+
+-- What memoized subtrees were built last frame, by key. Every frame starts by letting go of
+-- the ones the frame before did not use, so what is kept is what is on screen.
+---@type table<wonderland.MemoKey, wonderland.Element.MemoEntry>
+local entries = {}
+local entryCount = 0
+
+-- The run info beside the frame's runs, by the same handle: the build reads a line's size
+-- and id here rather than through the Lua table.
+local runInfo = ffi.new("wl_run_info[?]", 256)
+local runInfoCapacity = 256
+local RUN_INFO_SIZE = assert(ffi.sizeof("wl_run_info"))
+element.runInfo = runInfo
 
 -- The values of this frame that are not numbers: a string a line draws, a handler a click
 -- sends, whatever an element carries. They are held by index and the index spaces are
@@ -284,6 +335,34 @@ local function pushCallback(value)
 	return callbackCount
 end
 
+---@param block number
+---@return ffi.array<wonderland.Element>
+local function ensureBlock(block)
+	local blockArray = blocks[block]
+
+	if blockArray == nil then
+		blockArray = ffi.new("wl_element[?]", BLOCK)
+		blocks[block] = blockArray
+
+		if block > blockCapacity then
+			local capacity = blockCapacity
+
+			while capacity < block do
+				capacity = capacity * 2
+			end
+
+			local wider = ffi.new("void *[?]", capacity)
+			ffi.copy(wider, blockPtrs, blockCapacity * ffi.sizeof("void *"))
+			blockPtrs, blockCapacity = wider, capacity
+			element.blockPtrs = blockPtrs
+		end
+
+		blockPtrs[block - 1] = ffi.cast("void *", blockArray)
+	end
+
+	return blockArray
+end
+
 --- One element, zeroed, which is what makes a slot handed out again look new: the array
 --- is reused, so nothing here is zero because it is new.
 ---
@@ -301,12 +380,9 @@ local function make()
 	if made == nil then
 		local block = bit.rshift(count - 1, SHIFT) + 1
 
-		if blocks[block] == nil then
-			blocks[block] = ffi.new("wl_element[?]", BLOCK)
-		end
-
-		made = blocks[block][bit.band(count - 1, MASK)]
+		made = ensureBlock(block)[bit.band(count - 1, MASK)]
 		pointers[count] = made
+		pointerCount = count
 	end
 
 	ffi.fill(made, SIZE)
@@ -335,6 +411,7 @@ end
 --- Every repaint builds its tree again, so the frame starts empty: the elements are
 --- handed out from the first block again and the values of the last frame are let go.
 function element.beginFrame()
+	local previousFrame = frame
 	frame = frame + 1
 	count = 0
 
@@ -356,6 +433,17 @@ function element.beginFrame()
 	end
 
 	stringCount, callbackCount, runCount, dataCount = 0, 0, 0, 0
+
+	-- A memo subtree that was not used in the frame that just ended is not on screen any
+	-- more: letting it go here keeps what is kept to what the screen has.
+	if entryCount > 0 then
+		for key, entry in pairs(entries) do
+			if entry.usedFrame < previousFrame then
+				entries[key] = nil
+				entryCount = entryCount - 1
+			end
+		end
+	end
 end
 
 --- How many elements the frame has made, for a test that wants to know what a screen
@@ -1046,8 +1134,35 @@ element.pointers = pointers
 ---@return number
 function element.pushRun(run)
 	runCount = runCount + 1
+
+	if runCount > runInfoCapacity then
+		local capacity = runInfoCapacity
+
+		while capacity < runCount do
+			capacity = capacity * 2
+		end
+
+		local wider = ffi.new("wl_run_info[?]", capacity)
+		ffi.copy(wider, runInfo, (runCount - 1) * RUN_INFO_SIZE)
+		runInfo, runInfoCapacity = wider, capacity
+		element.runInfo = runInfo
+	end
+
 	runs[runCount] = run
 
+	local info = runInfo[runCount - 1]
+	info.width = run.width
+	info.height = run.height
+	info.id = run.id
+	info.lineCount = run.lineCount
+
+	return runCount
+end
+
+--- How many measured lines this frame has pushed: the handles the C build reads its run
+--- info from are one to this.
+---@return number
+function element.runCount()
 	return runCount
 end
 
@@ -1106,6 +1221,803 @@ end
 ---@return unknown
 function element.dataOf(self)
 	return self.userdata ~= 0 and data[self.userdata] or nil
+end
+
+-- ────────────────────────────────────────────────────────────────
+-- memo
+-- ────────────────────────────────────────────────────────────────
+
+-- What a frame may leave out of a cached subtree: the pointer state is put on the slots
+-- after the view has built them, and cached bytes are the view's own.
+local TRANSIENT_FLAGS = element.HOVERED + element.PRESSED + element.FOCUSED
+local MEMO_CHECK = os.getenv("WL_MEMO_CHECK") == "1"
+
+-- `memo` builds a subtree once and restores a copy of it in later frames whose key and
+-- version have not changed. The elements of a subtree are contiguous in the arena and its
+-- values are contiguous slices of the frame's arrays, so a restore copies the bytes, rebases
+-- the handles and links, and leaves what runs measure alone to measure.
+--
+-- The builder must only make the subtree it returns: an element made outside the call and
+-- linked in would have an index outside the range the restore copies, and the entry is not
+-- cached. Runs are not memoized -- the text measure still walks the restored tree -- and a
+-- subtree with a text input is never cached, since typing and focus are state of the frame.
+
+local checkStack = {}
+local compareLeft, compareRight = {}, {}
+local childLeft, childRight = {}, {}
+
+---@param last number
+local function reserveSlots(last)
+	if last > pointerCount then
+		for slot = pointerCount + 1, last do
+			local block = bit.rshift(slot - 1, SHIFT) + 1
+			pointers[slot] = ensureBlock(block)[bit.band(slot - 1, MASK)]
+		end
+
+		pointerCount = last
+	end
+end
+
+-- A copy of whole elements, addressed in elements rather than bytes: the arena is a set of
+-- blocks that are not one memory range, so a snapshot or restore copies it a block at a time.
+---@param destination unknown
+---@param destinationOffset number
+---@param source unknown
+---@param sourceOffset number
+---@param count number
+local function copyElements(destination, destinationOffset, source, sourceOffset, count)
+	local destinationBytes = ffi.cast("uint8_t *", destination)
+	local sourceBytes = ffi.cast("uint8_t *", source)
+	ffi.copy(destinationBytes + destinationOffset * SIZE, sourceBytes + sourceOffset * SIZE, count * SIZE)
+end
+
+---@param handle number
+---@param before number
+---@param after number
+---@return boolean
+local function handleInRange(handle, before, after)
+	return handle == 0 or (handle > before and handle <= after)
+end
+
+---@param item wonderland.Element
+---@param stringBefore number
+---@param stringAfter number
+---@param callbackBefore number
+---@param callbackAfter number
+---@param dataBefore number
+---@param dataAfter number
+---@return boolean
+local function handlesInRange(item, stringBefore, stringAfter, callbackBefore, callbackAfter, dataBefore,
+	dataAfter)
+	if not handleInRange(item.text, stringBefore, stringAfter)
+		or not handleInRange(item.name, stringBefore, stringAfter)
+		or not handleInRange(item.inputValue, stringBefore, stringAfter) then
+		return false
+	end
+
+	if not (handleInRange(item.onclick, callbackBefore, callbackAfter)
+		and handleInRange(item.onmousemove, callbackBefore, callbackAfter)
+		and handleInRange(item.onmousedown, callbackBefore, callbackAfter)
+		and handleInRange(item.onmouseup, callbackBefore, callbackAfter)
+		and handleInRange(item.ondblclick, callbackBefore, callbackAfter)
+		and handleInRange(item.oninput, callbackBefore, callbackAfter)
+		and handleInRange(item.onsubmit, callbackBefore, callbackAfter)
+		and handleInRange(item.onchange, callbackBefore, callbackAfter)
+		and handleInRange(item.onpress, callbackBefore, callbackAfter)
+		and handleInRange(item.onpressend, callbackBefore, callbackAfter)
+		and handleInRange(item.onscroll, callbackBefore, callbackAfter)
+		and handleInRange(item.oncontextmenu, callbackBefore, callbackAfter)
+		and handleInRange(item.ondrop, callbackBefore, callbackAfter)
+		and handleInRange(item.oncanvas, callbackBefore, callbackAfter)) then
+		return false
+	end
+
+	return handleInRange(item.userdata, dataBefore, dataAfter)
+end
+
+---@param result wonderland.Element
+---@param elementStart number
+---@param elementEnd number
+---@param stringBefore number
+---@param stringAfter number
+---@param callbackBefore number
+---@param callbackAfter number
+---@param dataBefore number
+---@param dataAfter number
+---@return boolean
+local function subtreeIsCacheable(result, elementStart, elementEnd, stringBefore, stringAfter, callbackBefore,
+	callbackAfter, dataBefore, dataAfter)
+	local rootIndex = result.index
+	if rootIndex < elementStart or rootIndex > elementEnd then
+		return false
+	end
+
+	local total = elementEnd - elementStart + 1
+	local top = 1
+	local pushed = 1
+	checkStack[1] = result
+
+	while top > 0 do
+		local item = checkStack[top]
+		top = top - 1
+
+		if bit.band(item.flags, element.TEXT_INPUT) ~= 0 then
+			return false
+		end
+
+		if not handlesInRange(item, stringBefore, stringAfter, callbackBefore, callbackAfter, dataBefore, dataAfter) then
+			return false
+		end
+
+		local last = item.childLast
+		if last ~= 0 and (last < elementStart or last > elementEnd) then
+			return false
+		end
+
+		local child = item.childFirst
+		if child ~= 0 then
+			while child ~= 0 do
+				if child < elementStart or child > elementEnd then
+					return false
+				end
+
+				if pushed == total then
+					return false
+				end
+
+				pushed = pushed + 1
+				local childItem = pointers[child]
+				if childItem == nil then
+					return false
+				end
+
+				top = top + 1
+				checkStack[top] = childItem
+				child = childItem.nextSibling
+			end
+		end
+	end
+
+	return true
+end
+
+---@param first number
+---@param last number
+---@param rootIndex number
+---@return unknown, number
+local function snapshotElements(first, last, rootIndex)
+	local length = last - first + 1
+	local snapshot = ffi.new("wl_element[?]", length)
+	local copied = 0
+
+	while copied < length do
+		local slot = first + copied
+		local block = bit.rshift(slot - 1, SHIFT) + 1
+		local offset = bit.band(slot - 1, MASK)
+		local chunk = BLOCK - offset
+		if chunk > length - copied then
+			chunk = length - copied
+		end
+
+		copyElements(snapshot, copied, blocks[block], offset, chunk)
+		copied = copied + chunk
+	end
+
+	local rootRel = rootIndex - first
+
+	for index = 0, length - 1 do
+		local item = snapshot[index]
+		local flags = item.flags
+		local transient = bit.band(flags, TRANSIENT_FLAGS)
+		if transient ~= 0 then
+			item.flags = flags - transient
+		end
+
+		-- What a run was measured into is not part of the subtree: the measure still walks
+		-- a restored tree every frame, and a stale handle here would draw another frame's line.
+		item.run = 0
+		item.valueRun = 0
+
+		-- The parent links the root after the builder has returned, so its sibling is always
+		-- the parent's to write; keeping last frame's would link it to a sibling that is gone.
+		if index == rootRel then
+			item.nextSibling = 0
+		end
+	end
+
+	return snapshot, rootRel
+end
+
+---@param handle number
+---@return string?
+local function stringValue(handle)
+	if handle == 0 then
+		return nil
+	end
+
+	return strings[handle]
+end
+
+---@param handle number
+---@return unknown
+local function callbackValue(handle)
+	if handle == 0 then
+		return nil
+	end
+
+	local handler = handlers[handle]
+	if handler ~= nil then
+		return handler
+	end
+
+	return messages[handle]
+end
+
+---@param handle number
+---@return unknown
+local function dataValue(handle)
+	if handle == 0 then
+		return nil
+	end
+
+	return data[handle]
+end
+
+-- A handler is a closure the view makes again on every build, so two handlers are compared by
+-- what they are -- both functions -- rather than by identity; messages and data are compared
+-- by value, tables recursively, since the view may make an equal table again.
+---@param left unknown
+---@param right unknown
+---@param seen table<table<unknown, unknown>, table<unknown, unknown>>?
+---@return boolean
+local function valuesEqual(left, right, seen)
+	if left == right then
+		return true
+	end
+
+	local kind = type(left)
+	if kind ~= type(right) then
+		return false
+	end
+
+	if kind == "function" then
+		return true
+	end
+
+	if kind ~= "table" then
+		return false
+	end
+
+	---@cast left table<unknown, unknown>
+	---@cast right table<unknown, unknown>
+	if seen == nil then
+		seen = {}
+	end
+
+	local known = seen[left]
+	if known ~= nil then
+		return known == right
+	end
+
+	seen[left] = right
+
+	for key, value in pairs(left) do
+		if not valuesEqual(value, right[key], seen) then
+			return false
+		end
+	end
+
+	for key in pairs(right) do
+		if left[key] == nil then
+			return false
+		end
+	end
+
+	return true
+end
+
+---@param left wonderland.Element
+---@param right wonderland.Element
+---@return string?
+local function findMemoDifference(left, right)
+	local top = 1
+	compareLeft[1] = left
+	compareRight[1] = right
+
+	while top > 0 do
+		local leftItem = compareLeft[top]
+		local rightItem = compareRight[top]
+		top = top - 1
+
+		if leftItem == nil or rightItem == nil then
+			error("the memo compare stack lost an element")
+		end
+
+		if leftItem.baseStyle ~= rightItem.baseStyle then
+			return "baseStyle"
+		end
+
+		if leftItem.hoverStyle ~= rightItem.hoverStyle then
+			return "hoverStyle"
+		end
+
+		if leftItem.activeStyle ~= rightItem.activeStyle then
+			return "activeStyle"
+		end
+
+		if leftItem.focusStyle ~= rightItem.focusStyle then
+			return "focusStyle"
+		end
+
+		local leftFlags = leftItem.flags - bit.band(leftItem.flags, TRANSIENT_FLAGS)
+		local rightFlags = rightItem.flags - bit.band(rightItem.flags, TRANSIENT_FLAGS)
+		if leftFlags ~= rightFlags then
+			return "flags"
+		end
+
+		if leftItem.scrollOffset ~= rightItem.scrollOffset then
+			return "scrollOffset"
+		end
+
+		if leftItem.maxLines ~= rightItem.maxLines then
+			return "maxLines"
+		end
+
+		if leftItem.sliderValue ~= rightItem.sliderValue then
+			return "sliderValue"
+		end
+
+		if leftItem.min ~= rightItem.min then
+			return "min"
+		end
+
+		if leftItem.max ~= rightItem.max then
+			return "max"
+		end
+
+		if leftItem.resizeEdge ~= rightItem.resizeEdge then
+			return "resizeEdge"
+		end
+
+		if leftItem.resizeGrab ~= rightItem.resizeGrab then
+			return "resizeGrab"
+		end
+
+		if leftItem.fontId ~= rightItem.fontId then
+			return "fontId"
+		end
+
+		if leftItem.childCount ~= rightItem.childCount then
+			return "childCount"
+		end
+
+		if not valuesEqual(stringValue(leftItem.text), stringValue(rightItem.text), nil) then
+			return "text"
+		end
+
+		if not valuesEqual(stringValue(leftItem.name), stringValue(rightItem.name), nil) then
+			return "name"
+		end
+
+		if not valuesEqual(stringValue(leftItem.inputValue), stringValue(rightItem.inputValue), nil) then
+			return "inputValue"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onclick), callbackValue(rightItem.onclick), nil) then
+			return "onclick"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onmousemove), callbackValue(rightItem.onmousemove), nil) then
+			return "onmousemove"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onmousedown), callbackValue(rightItem.onmousedown), nil) then
+			return "onmousedown"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onmouseup), callbackValue(rightItem.onmouseup), nil) then
+			return "onmouseup"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.ondblclick), callbackValue(rightItem.ondblclick), nil) then
+			return "ondblclick"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.oninput), callbackValue(rightItem.oninput), nil) then
+			return "oninput"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onsubmit), callbackValue(rightItem.onsubmit), nil) then
+			return "onsubmit"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onchange), callbackValue(rightItem.onchange), nil) then
+			return "onchange"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onpress), callbackValue(rightItem.onpress), nil) then
+			return "onpress"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onpressend), callbackValue(rightItem.onpressend), nil) then
+			return "onpressend"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.onscroll), callbackValue(rightItem.onscroll), nil) then
+			return "onscroll"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.oncontextmenu), callbackValue(rightItem.oncontextmenu), nil) then
+			return "oncontextmenu"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.ondrop), callbackValue(rightItem.ondrop), nil) then
+			return "ondrop"
+		end
+
+		if not valuesEqual(callbackValue(leftItem.oncanvas), callbackValue(rightItem.oncanvas), nil) then
+			return "oncanvas"
+		end
+
+		if not valuesEqual(dataValue(leftItem.userdata), dataValue(rightItem.userdata), nil) then
+			return "userdata"
+		end
+
+		local count = 0
+		local leftChild = leftItem.childFirst
+		local rightChild = rightItem.childFirst
+
+		while leftChild ~= 0 and rightChild ~= 0 do
+			count = count + 1
+			childLeft[count] = pointers[leftChild]
+			childRight[count] = pointers[rightChild]
+			leftChild = pointers[leftChild].nextSibling
+			rightChild = pointers[rightChild].nextSibling
+		end
+
+		if leftChild ~= 0 or rightChild ~= 0 then
+			return "childCount"
+		end
+
+		for index = count, 1, -1 do
+			local leftChildItem = childLeft[index]
+			local rightChildItem = childRight[index]
+
+			if leftChildItem == nil or rightChildItem == nil then
+				error("the memo compare stack lost a child")
+			end
+
+			top = top + 1
+			compareLeft[top] = leftChildItem
+			compareRight[top] = rightChildItem
+		end
+	end
+
+	return nil
+end
+
+--- Builds a subtree and hands it back, reusing the one built last frame for the same key and
+--- an equal version.
+---
+--- The whole subtree the builder makes belongs to the frame and is copied out as a range;
+--- what the builder touches outside its call makes the entry uncacheable. A subtree with a
+--- text field is never cached: focus and what is typed into it are the frame's state.
+---@param key wonderland.MemoKey
+---@param version unknown
+---@param build fun(): wonderland.IntoElement
+---@return wonderland.Element
+function element.memo(key, version, build)
+	if key == nil then
+		error("memo: the key is nil", 2)
+	end
+
+	if type(build) ~= "function" then
+		error("memo: the builder is not a function", 2)
+	end
+
+	local entry = entries[key]
+
+	if entry ~= nil and entry.version == version then
+		local base = count + 1
+		local length = entry.elementCount
+		local last = base + length - 1
+		reserveSlots(last)
+		count = last
+
+		local copied = 0
+		local snapshot = entry.elements
+		while copied < length do
+			local slot = base + copied
+			local block = bit.rshift(slot - 1, SHIFT) + 1
+			local offset = bit.band(slot - 1, MASK)
+			local chunk = BLOCK - offset
+			if chunk > length - copied then
+				chunk = length - copied
+			end
+
+			copyElements(blocks[block], offset, snapshot, copied, chunk)
+			copied = copied + chunk
+		end
+
+		local stringBase = stringCount
+		local stringDelta = stringBase - entry.stringBase
+		local stringSlice = entry.strings
+		local stringLength = entry.stringCount
+		for index = 1, stringLength do
+			strings[stringBase + index] = stringSlice[index]
+		end
+		stringCount = stringBase + stringLength
+
+		local callbackBase = callbackCount
+		local callbackDelta = callbackBase - entry.callbackBase
+		local callbackSlice = entry.callbacks
+		local callbackLength = entry.callbackCount
+		for index = 1, callbackLength do
+			local value = callbackSlice[index]
+			if type(value) == "function" then
+				handlers[callbackBase + index] = value
+			else
+				messages[callbackBase + index] = value
+			end
+		end
+		callbackCount = callbackBase + callbackLength
+
+		local dataBase = dataCount
+		local dataDelta = dataBase - entry.dataBase
+		local dataSlice = entry.data
+		local dataLength = entry.dataCount
+		for index = 1, dataLength do
+			data[dataBase + index] = dataSlice[index]
+		end
+		dataCount = dataBase + dataLength
+
+		-- In the common frame every handle and link lands where it was, so the deltas are
+		-- nought and the loop only stamps the two fields that change every frame. A base or
+		-- handle shift rebases the fields that point at something; nought stays nought, which
+		-- is what says a field is not there.
+		local linkDelta = base - entry.elementBase
+		local rebaseLinks = linkDelta ~= 0
+		local rebaseStrings = stringDelta ~= 0
+		local rebaseCallbacks = callbackDelta ~= 0
+		local rebaseData = dataDelta ~= 0
+
+		for index = 0, length - 1 do
+			local item = pointers[base + index]
+			if item == nil then
+				error("a memoized element is missing from the arena")
+			end
+
+			item.index = base + index
+			item.frame = frame
+
+			if rebaseLinks then
+				local value = item.childFirst
+				if value ~= 0 then
+					item.childFirst = value + linkDelta
+				end
+
+				value = item.childLast
+				if value ~= 0 then
+					item.childLast = value + linkDelta
+				end
+
+				value = item.nextSibling
+				if value ~= 0 then
+					item.nextSibling = value + linkDelta
+				end
+			end
+
+			if rebaseStrings then
+				local value = item.text
+				if value ~= 0 then
+					item.text = value + stringDelta
+				end
+
+				value = item.name
+				if value ~= 0 then
+					item.name = value + stringDelta
+				end
+
+				value = item.inputValue
+				if value ~= 0 then
+					item.inputValue = value + stringDelta
+				end
+			end
+
+			if rebaseCallbacks then
+				local value = item.onclick
+				if value ~= 0 then
+					item.onclick = value + callbackDelta
+				end
+
+				value = item.onmousemove
+				if value ~= 0 then
+					item.onmousemove = value + callbackDelta
+				end
+
+				value = item.onmousedown
+				if value ~= 0 then
+					item.onmousedown = value + callbackDelta
+				end
+
+				value = item.onmouseup
+				if value ~= 0 then
+					item.onmouseup = value + callbackDelta
+				end
+
+				value = item.ondblclick
+				if value ~= 0 then
+					item.ondblclick = value + callbackDelta
+				end
+
+				value = item.oninput
+				if value ~= 0 then
+					item.oninput = value + callbackDelta
+				end
+
+				value = item.onsubmit
+				if value ~= 0 then
+					item.onsubmit = value + callbackDelta
+				end
+
+				value = item.onchange
+				if value ~= 0 then
+					item.onchange = value + callbackDelta
+				end
+
+				value = item.onpress
+				if value ~= 0 then
+					item.onpress = value + callbackDelta
+				end
+
+				value = item.onpressend
+				if value ~= 0 then
+					item.onpressend = value + callbackDelta
+				end
+
+				value = item.onscroll
+				if value ~= 0 then
+					item.onscroll = value + callbackDelta
+				end
+
+				value = item.oncontextmenu
+				if value ~= 0 then
+					item.oncontextmenu = value + callbackDelta
+				end
+
+				value = item.ondrop
+				if value ~= 0 then
+					item.ondrop = value + callbackDelta
+				end
+
+				value = item.oncanvas
+				if value ~= 0 then
+					item.oncanvas = value + callbackDelta
+				end
+			end
+
+			if rebaseData then
+				local value = item.userdata
+				if value ~= 0 then
+					item.userdata = value + dataDelta
+				end
+			end
+		end
+
+		local rootIndex = base + entry.rootRel
+		local restoredRoot = pointers[rootIndex]
+		if restoredRoot == nil then
+			error("the memoized root is missing from the arena")
+		end
+
+		if MEMO_CHECK and not entry.isChecking then
+			entry.isChecking = true
+
+			local keepCount = count
+			local keepStringCount, keepCallbackCount, keepDataCount, keepRunCount =
+				stringCount, callbackCount, dataCount, runCount
+			local fresh = intoElement(build())
+			local difference = findMemoDifference(restoredRoot, fresh)
+
+			-- The scratch build is thrown away so a check run leaves the arena and the value
+			-- arrays as the frame's own view left them.
+			for index = keepStringCount + 1, stringCount do
+				strings[index] = nil
+			end
+
+			for index = keepCallbackCount + 1, callbackCount do
+				handlers[index] = nil
+				messages[index] = nil
+			end
+
+			for index = keepDataCount + 1, dataCount do
+				data[index] = nil
+			end
+
+			for index = keepRunCount + 1, runCount do
+				runs[index] = nil
+			end
+
+			stringCount, callbackCount, dataCount, runCount =
+				keepStringCount, keepCallbackCount, keepDataCount, keepRunCount
+			count = keepCount
+			entry.isChecking = false
+
+			if difference ~= nil then
+				error("memo(" .. tostring(key) .. "): the restored subtree differs from a fresh build at "
+					.. difference, 0)
+			end
+		end
+
+		entry.usedFrame = frame
+		return restoredRoot
+	end
+
+	local elementStart = count + 1
+	local stringBefore, callbackBefore, dataBefore = stringCount, callbackCount, dataCount
+	local result = intoElement(build())
+	local elementEnd = count
+	local stringAfter, callbackAfter, dataAfter = stringCount, callbackCount, dataCount
+
+	local rootIndex = result.index
+	local cacheable = rootIndex >= elementStart and rootIndex <= elementEnd
+		and subtreeIsCacheable(result, elementStart, elementEnd, stringBefore, stringAfter, callbackBefore,
+			callbackAfter, dataBefore, dataAfter)
+
+	if not cacheable then
+		if entry ~= nil then
+			entries[key] = nil
+			entryCount = entryCount - 1
+		end
+
+		return result
+	end
+
+	local snapshot, rootRel = snapshotElements(elementStart, elementEnd, rootIndex)
+
+	local stringsSlice = {}
+	for index = stringBefore + 1, stringAfter do
+		stringsSlice[index - stringBefore] = strings[index]
+	end
+
+	local callbacksSlice = {}
+	for index = callbackBefore + 1, callbackAfter do
+		local handler = handlers[index]
+		if handler ~= nil then
+			callbacksSlice[index - callbackBefore] = handler
+		else
+			callbacksSlice[index - callbackBefore] = messages[index]
+		end
+	end
+
+	local dataSlice = {}
+	for index = dataBefore + 1, dataAfter do
+		dataSlice[index - dataBefore] = data[index]
+	end
+
+	if entry == nil then
+		entryCount = entryCount + 1
+	end
+
+	entries[key] = {
+		version = version,
+		usedFrame = frame,
+		elements = snapshot,
+		elementBase = elementStart,
+		elementCount = elementEnd - elementStart + 1,
+		rootRel = rootRel,
+		strings = stringsSlice,
+		stringBase = stringBefore,
+		stringCount = stringAfter - stringBefore,
+		callbacks = callbacksSlice,
+		callbackBase = callbackBefore,
+		callbackCount = callbackAfter - callbackBefore,
+		data = dataSlice,
+		dataBase = dataBefore,
+		dataCount = dataAfter - dataBefore,
+	}
+
+	return result
 end
 
 -- Which is what makes an element answer its own calls while a field of it is still read

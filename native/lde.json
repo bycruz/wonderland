@@ -1,0 +1,16 @@
+{
+	"name": "wonderland-native",
+	"description": "The C layout build and solve for wonderland's interpreter path.",
+	"authors": ["David Cruz <david@bycruz.dev>"],
+	"version": "0.1.0",
+	"dependencies": {},
+	"devDependencies": {
+		"lde-test": {
+			"git": "https://github.com/lde-org/lde"
+		},
+		"lde-build": {
+			"git": "https://github.com/lde-org/lde"
+		}
+	},
+	"$schema": "https://raw.githubusercontent.com/lde-org/lde/master/schemas/lde.schema.json"
+}
