@@ -96,6 +96,11 @@ local RUN_EVICT = RUN_CACHE_LIMIT / 2
 -- One per measured line, never reused: two lines are the same line only if they are the same run.
 local nextRunId = 0
 
+-- Counts every atlas release in the process: when a font gives its sheets back, the glyphs it
+-- measures next pack into new textures and at new positions, which is a change a screen's
+-- remembered quads have to be told apart from even if a run id is offered again.
+local atlasGeneration = 0
+
 -- The character a line cut short ends with: one that is not in the string it is drawn for, so a
 -- line that was cut can be told from a line that ends that way.
 local ELLIPSIS = 0x2026
@@ -137,6 +142,13 @@ end
 ---@field used boolean? # Whether it has been asked since the last frame was flushed
 local Font = {}
 Font.__index = Font
+
+--- How many times any font has given its pictures back. A walk keys its remembered quads on
+--- this as well as on the nodes, because the glyphs a run was measured into live outside them.
+---@return number
+function Font.atlasGeneration()
+	return atlasGeneration
+end
 
 --- One stretch of a line that one face draws, and what it was shaped into -- nothing where the reader
 --- cannot shape, which is a stretch measured a character at a time.
@@ -683,6 +695,8 @@ function Font:releaseAtlases()
 	local primary = atlases[1]
 	if primary == nil then error("a font has no primary atlas") end
 
+	atlasGeneration = atlasGeneration + 1
+
 	for index = 1, #atlases do
 		atlases[index]:release()
 	end
@@ -730,7 +744,10 @@ end
 --- frame, which is a test asking what a font packed, nothing is given back.
 ---@param frame number?
 ---@param unusedFor number?
+---@return boolean released
 function Font:flush(frame, unusedFor)
+	local released = false
+
 	if frame ~= nil then
 		if self.used then
 			self.used = false
@@ -742,6 +759,7 @@ function Font:flush(frame, unusedFor)
 			if firstAtlas == nil then error("a font has no primary atlas") end
 			if #self.atlases > 1 or #firstAtlas.sheets > 0 or self.runCount > 0 then
 				self:releaseAtlases()
+				released = true
 			end
 
 			self.lastUsed = frame
@@ -758,6 +776,8 @@ function Font:flush(frame, unusedFor)
 	if #atlases > 1 then
 		flushRest(atlases)
 	end
+
+	return released
 end
 
 return Font

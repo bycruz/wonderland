@@ -95,6 +95,7 @@ end
 ---@field faces table<string, wonderland.font.Face> # Files read, by where they are
 ---@field missing table<string, boolean> # Files that could not be read, by the same keys
 ---@field frame number? # How many frames have been flushed, which is how long a font has been idle
+---@field generation number # Counts releases and default-font changes the walk keys cached quads on
 ---@field loaders table<number, fun(path: string, index: number?): wonderland.font.Face?>? # One per weight: see `makeLoader`
 local FontManager = {}
 FontManager.__index = FontManager
@@ -128,6 +129,7 @@ function FontManager.new(textureManager, registry)
 		byKey = {},
 		faces = {},
 		missing = {},
+		generation = 0,
 	}, FontManager)
 end
 
@@ -362,6 +364,7 @@ end
 function FontManager:getDefault()
 	if self.defaultFont == nil and self.defaultSpec ~= nil then
 		self.defaultFont = self:resolve(self.defaultSpec)
+		self.generation = self.generation + 1
 	end
 
 	return self.defaultFont
@@ -375,12 +378,14 @@ function FontManager:setDefault(spec)
 	if spec.id ~= nil and spec.atlases ~= nil then
 		local font = spec --[[@as wonderland.font.Font]]
 		self.defaultFont, self.defaultSpec = font, font.spec
+		self.generation = self.generation + 1
 
 		return
 	end
 
 	---@cast spec wonderland.FontSpec
 	self.defaultFont, self.defaultSpec = nil, spec
+	self.generation = self.generation + 1
 end
 
 --- What has been packed since the last frame, put into the pictures the screen samples: a glyph
@@ -394,9 +399,16 @@ function FontManager:flush()
 	local fonts = self.fonts
 
 	self.frame = frame
+	local released = false
 
 	for index = 1, #fonts do
-		fonts[index]:flush(frame, UNUSED_FRAMES)
+		if fonts[index]:flush(frame, UNUSED_FRAMES) then
+			released = true
+		end
+	end
+
+	if released then
+		self.generation = self.generation + 1
 	end
 end
 

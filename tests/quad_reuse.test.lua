@@ -14,6 +14,7 @@ local wonderland = require("wonderland")
 local element = require("wonderland.element")
 local UIPlugin = require("wonderland.plugin.ui")
 local QuadBatch = require("wonderland.util.quad_batch")
+local Font = require("wonderland.font.font")
 
 local div, text, sty = wonderland.div, wonderland.text, wonderland.sty
 
@@ -200,12 +201,14 @@ local fakeFontManager = {
 ---@field fields table<string, wonderland.Element>
 ---@field hoverables wonderland.Element[]
 
----@class QuadReuseHarness
+---@class QuadReuseTarget
 ---@field screen wonderland.Layout.Screen
 ---@field cachedUI wonderland.plugin.UI
 ---@field freshUI wonderland.plugin.UI
----@field state QuadReuseState
 ---@field window wonderland.RenderWindow
+
+---@class QuadReuseHarness: QuadReuseTarget
+---@field state QuadReuseState
 
 local COLORS = { "#1b1e28", "#222838", "#26324a", "#2c3350", "#426bd9" }
 
@@ -536,7 +539,7 @@ local function buildFrame(harness)
 end
 
 --- Walks the same solved screen with and without reuse.
----@param harness QuadReuseHarness
+---@param harness QuadReuseTarget
 ---@param root number
 ---@param label string
 local function checkFrame(harness, root, label)
@@ -562,6 +565,373 @@ local function checkFrame(harness, root, label)
 		test.equal(ffi.C.memcmp(cached.runs, fresh.runs, bytes), 0, label .. ": run bytes")
 	end
 end
+
+local resourceTextStyle = sty():w(80):h(14):fg("#ffffff")
+local resourceBoxStyle = sty():size(10, 10):bg("#334455")
+local resourceImageStyle = sty():size(10, 10):image(20)
+local resourceRootStyle = sty():column():w(100):h(100):bg("#12141c")
+
+--- A line measured from varying glyphs: the texture and the part of it each glyph draws change
+--- with the generation a font was released into, while the id can be handed out again.
+---@param value string
+---@param id number
+---@param generation number
+---@return QuadReuseRun
+local function makeResourceRun(value, id, generation)
+	---@type table<number, QuadReuseGlyph>
+	local glyphs = {}
+	local count = #value
+
+	for at = 0, count - 1 do
+		local byte = value:byte(at + 1) or 32
+
+		glyphs[at] = {
+			x = at * 6,
+			y = 0,
+			width = 5,
+			height = 10,
+			pen = at * 6,
+			advance = 6,
+			uv0 = (byte % 7) * 3000 + generation * 1000,
+			uv1 = (byte % 7) * 3000 + generation * 1000 + 2999,
+			texture = 10 + byte % 4 + generation * 100,
+			cluster = at,
+			own = 2,
+		}
+	end
+
+	return {
+		width = count * 6,
+		height = 14,
+		lines = { [0] = { first = 0, count = count, rtl = 0, width = count * 6 } },
+		lineCount = 1,
+		glyphs = count > 0 and glyphs or nil,
+		count = count,
+		id = id,
+	}
+end
+
+---@class QuadReuseResourceTextureManager
+---@field generation number
+---@field picture number
+---@field size number
+---@field releaseAndUpload fun(self: QuadReuseResourceTextureManager, size: number)
+
+---@class QuadReuseResourceFont
+---@field generation number
+---@field picture fun(self: QuadReuseResourceFont): number
+---@field getRun fun(self: QuadReuseResourceFont, value: string, maxWidth: number?): QuadReuseRun
+---@field releaseAtlases fun(self: QuadReuseResourceFont)
+---@field flush fun(self: QuadReuseResourceFont, frame: number?, unusedFor: number?): boolean
+
+---@class QuadReuseResourceFontManager
+---@field generation number
+---@field get fun(self: QuadReuseResourceFontManager, id: number): QuadReuseResourceFont
+---@field getDefault fun(self: QuadReuseResourceFontManager): QuadReuseResourceFont
+
+---@class QuadReuseResourceHarness: QuadReuseTarget
+---@field fontManager QuadReuseResourceFontManager
+---@field font QuadReuseResourceFont
+---@field textureManager QuadReuseResourceTextureManager
+
+---@return QuadReuseResourceHarness
+local function newResourceHarness()
+	---@type QuadReuseResourceTextureManager
+	local textureManager = {
+		generation = 0,
+		picture = 20,
+		size = 64,
+		releaseAndUpload = function(self, size)
+			-- The slot keeps its number and becomes a different picture at another size.
+			self.generation = self.generation + 1
+			self.size = size
+			self.picture = 20
+		end,
+	}
+
+	local fontManager
+	local font
+	local cachedText, cachedRun, cachedMax = nil, nil, nil
+	local nextId = 1
+	local lastRunId = 0
+	local used = false
+	local lastUsed = 0
+
+	---@return number
+	local function resourcePicture()
+		return textureManager.picture
+	end
+
+	---@param self QuadReuseResourceFont
+	---@param value string
+	---@param maxWidth number?
+	---@return QuadReuseRun
+	local function resourceGetRun(self, value, maxWidth)
+		used = true
+
+		if cachedRun ~= nil and cachedText == value and cachedMax == maxWidth then
+			return cachedRun
+		end
+
+		local id = nextId
+
+		nextId = nextId + 1
+		lastRunId = id
+		local run = makeResourceRun(value, id, self.generation)
+
+		cachedText, cachedRun, cachedMax = value, run, maxWidth
+
+		return run
+	end
+
+	---@param self QuadReuseResourceFont
+	local function resourceRelease(self)
+		self.generation = self.generation + 1
+
+		local manager = assert(fontManager)
+
+		manager.generation = manager.generation + 1
+		textureManager.generation = textureManager.generation + 1
+		cachedText, cachedRun, cachedMax = nil, nil, nil
+
+		-- The id is handed out again, as a run measured after a release can be taken for the one
+		-- before it.
+		if lastRunId > 0 then
+			nextId = lastRunId
+		end
+	end
+
+	---@param self QuadReuseResourceFont
+	---@param frame number?
+	---@param unusedFor number?
+	---@return boolean
+	local function resourceFlush(self, frame, unusedFor)
+		local released = false
+
+		if frame ~= nil then
+			if used then
+				used = false
+				lastUsed = frame
+			elseif frame - lastUsed > assert(unusedFor) then
+				self:releaseAtlases()
+				lastUsed = frame
+				released = true
+			end
+		end
+
+		return released
+	end
+
+	font = {
+		generation = 0,
+		picture = resourcePicture,
+		getRun = resourceGetRun,
+		releaseAtlases = resourceRelease,
+		flush = resourceFlush,
+	}
+
+	---@param _ unknown
+	---@param _ unknown
+	---@return QuadReuseResourceFont
+	local function resourceManagerGet(_, _)
+		return assert(font)
+	end
+
+	---@return QuadReuseResourceFont
+	local function resourceManagerDefault()
+		return assert(font)
+	end
+
+	fontManager = {
+		generation = 0,
+		get = resourceManagerGet,
+		getDefault = resourceManagerDefault,
+	}
+
+	local layoutPlugin = {
+		getCaret = function()
+			return nil
+		end,
+	}
+
+	local renderPlugin = {
+		sharedResources = {
+			fontManager = fontManager,
+			textureManager = textureManager,
+		},
+		size = function() return 320, 200 end,
+		setRenderData = function() end,
+	}
+
+	local window = {}
+	local cachedUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
+		renderPlugin --[[@as wonderland.plugin.UI.Render]])
+	local freshUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
+		renderPlugin --[[@as wonderland.plugin.UI.Render]])
+
+	freshUI.quadCache.enabled = false
+
+	---@type QuadReuseResourceHarness
+	local harness = {
+		screen = layout.new(),
+		cachedUI = cachedUI --[[@as wonderland.plugin.UI]],
+		freshUI = freshUI --[[@as wonderland.plugin.UI]],
+		window = window --[[@as wonderland.RenderWindow]],
+		fontManager = fontManager,
+		font = assert(font),
+		textureManager = textureManager,
+	}
+
+	return harness
+end
+
+--- A small cacheable screen whose one line is the run handed in, so what changes between two
+--- frames is the run's glyphs and not the bytes of any node.
+---@param harness QuadReuseResourceHarness
+---@param run QuadReuseRun
+---@return number
+local function buildResourceFrame(harness, run)
+	element.beginFrame()
+
+	local label = text("Label")
+
+	label:style(resourceTextStyle)
+	element.setRun(label, run)
+
+	local children = { label }
+
+	for _ = 1, 7 do
+		children[#children + 1] = div():style(resourceBoxStyle)
+	end
+
+	children[#children + 1] = div():style(resourceImageStyle)
+
+	local tree = div():style(resourceRootStyle):children(children)
+	local root = harness.screen:fromElement(tree)
+
+	harness.screen:solve(320, 200)
+
+	return root
+end
+
+--- The one cached subtree root from the last frame walked.
+---@param harness QuadReuseTarget
+---@return wonderland.plugin.UI.QuadCache.Entry
+local function lastEntry(harness)
+	local cache = harness.cachedUI.quadCache
+
+	for _, entry in ipairs(cache.entries) do
+		if entry.state == 2 and entry.used == cache.frame then
+			return entry
+		end
+	end
+
+	error("no subtree was stored")
+end
+
+test.it("a font release that recycles run ids never reuses the old text quads", function()
+	local harness = newResourceHarness()
+	local first = harness.font:getRun("AAAA")
+
+	for frame = 1, 2 do
+		local root = buildResourceFrame(harness, first)
+
+		checkFrame(harness, root, "before release " .. frame)
+	end
+
+	local old = lastEntry(harness)
+
+	harness.font:releaseAtlases()
+
+	local second = harness.font:getRun("BBBB")
+
+	test.equal(second.id, first.id, "the release recycled the run id")
+
+	local root = buildResourceFrame(harness, second)
+
+	checkFrame(harness, root, "after release")
+	test.equal(old.state, 0, "the cached subtree is not reused across a release")
+end)
+
+test.it("a font flushed after its unused frames never reuses the old text quads", function()
+	local harness = newResourceHarness()
+	local first = harness.font:getRun("AAAA")
+
+	for frame = 1, 2 do
+		local root = buildResourceFrame(harness, first)
+
+		checkFrame(harness, root, "before flush " .. frame)
+	end
+
+	local old = lastEntry(harness)
+
+	harness.font:flush(1, 5)
+	harness.font:flush(7, 5)
+
+	local second = harness.font:getRun("CCCC")
+
+	test.equal(second.id, first.id, "the flush recycled the run id")
+
+	local root = buildResourceFrame(harness, second)
+
+	checkFrame(harness, root, "after flush")
+	test.equal(old.state, 0, "the cached subtree is not reused across an idle flush")
+end)
+
+test.it("a texture slot released and reused is not taken from the old cache", function()
+	local harness = newResourceHarness()
+	local run = harness.font:getRun("AAAA")
+	local root = buildResourceFrame(harness, run)
+
+	for frame = 1, 2 do
+		root = buildResourceFrame(harness, run)
+		checkFrame(harness, root, "before slot reuse " .. frame)
+	end
+
+	local old = lastEntry(harness)
+
+	harness.textureManager:releaseAndUpload(128)
+
+	root = buildResourceFrame(harness, run)
+	checkFrame(harness, root, "after slot reuse")
+	test.equal(old.state, 0, "the cached subtree is not reused across a texture slot release")
+end)
+
+test.it("releasing or flushing a font advances the atlas generation", function()
+	local before = Font.atlasGeneration()
+	local face = {
+		metrics = function()
+			return 12, -4, 0
+		end,
+	}
+	local primary = {
+		face = face,
+		pixelHeight = 16,
+		ascent = 12,
+		descent = -4,
+		lineHeight = 16,
+		pictures = nil,
+		baseSize = 64,
+		sheets = {},
+		release = function() end,
+	}
+	local font = Font.new(primary --[[@as wonderland.font.Atlas]], {
+		spec = { pixelHeight = 16 },
+		load = function(_, _)
+			return nil
+		end,
+	})
+
+	font.runCount = 1
+	font:releaseAtlases()
+	test.equal(Font.atlasGeneration(), before + 1, "a direct release advances the generation")
+
+	font.runCount = 1
+	font.used = true
+	font:flush(1, 5)
+	font:flush(7, 5)
+	test.equal(Font.atlasGeneration(), before + 2, "a flush that releases advances it too")
+end)
 
 ---@class QuadReuseRandom
 ---@field state number

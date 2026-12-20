@@ -2,6 +2,7 @@ local bit = require("bit")
 local Canvas = require("wonderland.canvas")
 local ffi = require("ffi")
 local QuadBatch = require("wonderland.util.quad_batch")
+local Font = require("wonderland.font.font")
 ---@type wonderland.QuadBatch.Request
 local request = assert(QuadBatch.request)
 local style = require("wonderland.style")
@@ -56,7 +57,7 @@ local KEY_X, KEY_Y, KEY_Z = 0, 1, 2
 local KEY_CLIP_LEFT, KEY_CLIP_TOP, KEY_CLIP_RIGHT, KEY_CLIP_BOTTOM = 3, 4, 5, 6
 local KEY_CLIP_RADIUS = 7
 local KEY_CLIP_BOX_LEFT, KEY_CLIP_BOX_TOP, KEY_CLIP_BOX_RIGHT, KEY_CLIP_BOX_BOTTOM = 8, 9, 10, 11
-local KEY_WIDTH, KEY_HEIGHT, KEY_NODES, KEY_FLAGS = 12, 13, 14, 15
+local KEY_WIDTH, KEY_HEIGHT, KEY_NODES, KEY_GENERATION = 12, 13, 14, 15
 
 -- What marks a hash a node was last offered and found not cacheable is outside the range a hash of
 -- four bytes can hold, which is what lets the last-seen table say so without another array.
@@ -1384,6 +1385,10 @@ local walkFontManager
 local walkCaret
 ---@type wonderland.Canvas?
 local walkCanvas
+-- Counts the atlas and texture slot changes the walk's remembered quads are keyed on: what a
+-- subtree draws from a font's sheets and a texture slot lives outside its nodes.
+---@type number
+local walkGeneration = 0
 
 -- The walk's stack, which is what makes the walk a loop rather than a call into itself: a recursive
 -- walk is one LuaJIT stops inlining at a handful of levels, and the trace it gives up on is the
@@ -1578,6 +1583,7 @@ local function cacheHash(index, x, y, z, clip, count)
 
 	h = bit.bxor(bit.rol(h, 5), bit.tobit(walkWidth * 64))
 	h = bit.bxor(bit.rol(h, 5), bit.tobit(walkHeight * 64))
+	h = bit.bxor(bit.rol(h, 5), bit.tobit(walkGeneration))
 	h = bit.bxor(bit.rol(h, 5), count)
 	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.x * 64))
 	h = bit.bxor(bit.rol(h, 5), bit.tobit(node.y * 64))
@@ -1743,7 +1749,8 @@ local function cacheTryReuse(index, x, y, z, clip, count)
 		header[KEY_CLIP_BOX_RIGHT], header[KEY_CLIP_BOX_BOTTOM] = 0, 0
 	end
 
-	header[KEY_WIDTH], header[KEY_HEIGHT], header[KEY_NODES], header[KEY_FLAGS] = walkWidth, walkHeight, count, 0
+	header[KEY_WIDTH], header[KEY_HEIGHT], header[KEY_NODES], header[KEY_GENERATION] =
+		walkWidth, walkHeight, count, walkGeneration
 
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 	local scratch = cache.scratch
@@ -2931,7 +2938,9 @@ end
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param self wonderland.plugin.UI
 function UI:walk(window, ctx)
-	local fontManager = assert(self.renderPlugin.sharedResources).fontManager
+	local sharedResources = assert(self.renderPlugin.sharedResources)
+	local fontManager = sharedResources.fontManager
+	local textureManager = sharedResources.textureManager
 	local batch = self.batch
 	local caret = self:caretFor(window)
 
@@ -2957,6 +2966,13 @@ function UI:walk(window, ctx)
 
 	walkCache = cache
 	walkCacheOn = cacheEnabled and cacheBegin(cache, walkScreen)
+
+	-- Only a walk that can reuse reads the generation: a scrolling frame brings the cache up
+	-- false above, and the walk of it is then what it was before the cache existed.
+	if walkCacheOn then
+		walkGeneration = Font.atlasGeneration() + (fontManager.generation or 0)
+			+ (textureManager ~= nil and textureManager.generation or 0)
+	end
 
 	-- The clip the screen is drawn in is the frame itself, and one table of it serves every frame:
 	-- a walk narrows a clip of its own where a box scrolls, but the frame's own is the same one.
