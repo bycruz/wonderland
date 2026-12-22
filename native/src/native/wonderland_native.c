@@ -210,6 +210,50 @@ static wl_element *wl_element_at(wl_element *const *blocks, uint32_t index, uint
 	return &blocks[(index - 1) >> 9][(index - 1) & 511];
 }
 
+static void wl_move_handle(uint32_t *handle, int32_t by)
+{
+	if (*handle != 0) *handle += (uint32_t)by;
+}
+
+// A subtree element.lua's memo kept, put into the arena from slot `base`: the bytes are copied and
+// what points at an element, a string, a handler or a carried value is moved by how far the slice it
+// points into has moved since it was kept.
+EXPORT void wl_native_restore(uint32_t base, uint32_t length, uint32_t frame, int32_t links, int32_t strings,
+	int32_t callbacks, int32_t data, wl_element *const *blocks, const wl_element *kept)
+{
+	for (uint32_t at = 0; at < length; at++) {
+		wl_element *item = &blocks[(base + at - 1) >> 9][(base + at - 1) & 511];
+		*item = kept[at];
+		item->index = base + at;
+		item->frame = frame;
+
+		wl_move_handle(&item->childFirst, links);
+		wl_move_handle(&item->childLast, links);
+		wl_move_handle(&item->nextSibling, links);
+
+		wl_move_handle(&item->text, strings);
+		wl_move_handle(&item->name, strings);
+		wl_move_handle(&item->inputValue, strings);
+
+		wl_move_handle(&item->onclick, callbacks);
+		wl_move_handle(&item->onmousemove, callbacks);
+		wl_move_handle(&item->onmousedown, callbacks);
+		wl_move_handle(&item->onmouseup, callbacks);
+		wl_move_handle(&item->ondblclick, callbacks);
+		wl_move_handle(&item->oninput, callbacks);
+		wl_move_handle(&item->onsubmit, callbacks);
+		wl_move_handle(&item->onchange, callbacks);
+		wl_move_handle(&item->onpress, callbacks);
+		wl_move_handle(&item->onpressend, callbacks);
+		wl_move_handle(&item->onscroll, callbacks);
+		wl_move_handle(&item->oncontextmenu, callbacks);
+		wl_move_handle(&item->ondrop, callbacks);
+		wl_move_handle(&item->oncanvas, callbacks);
+
+		wl_move_handle(&item->userdata, data);
+	}
+}
+
 // The same PRESENT bits as wonderland.style.PRESENT, which say what a style that stands
 // in for another one names.
 enum {

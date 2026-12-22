@@ -1251,6 +1251,10 @@ end
 -- memo
 -- ────────────────────────────────────────────────────────────────
 
+-- The C library's restore of a kept subtree, put here by layout.lua, which loads the library.
+---@type wonderland.Native.Restore?
+element.restore = nil
+
 -- What a frame may leave out of a cached subtree: the pointer state is put on the slots
 -- after the view has built them, and cached bytes are the view's own.
 local TRANSIENT_FLAGS = element.HOVERED + element.PRESSED + element.FOCUSED
@@ -1720,6 +1724,163 @@ local function findMemoDifference(left, right)
 	return nil
 end
 
+--- Puts a kept subtree into the arena from slot `base`, each handle and link moved by how far what it
+--- points into has moved since it was kept. The C library does the same where it is loaded.
+---@param base number
+---@param length number
+---@param snapshot unknown
+---@param linkDelta number
+---@param stringDelta number
+---@param callbackDelta number
+---@param dataDelta number
+local function restoreElements(base, length, snapshot, linkDelta, stringDelta, callbackDelta, dataDelta)
+	local copied = 0
+	while copied < length do
+		local slot = base + copied
+		local block = bit.rshift(slot - 1, SHIFT) + 1
+		local offset = bit.band(slot - 1, MASK)
+		local chunk = BLOCK - offset
+		if chunk > length - copied then
+			chunk = length - copied
+		end
+
+		copyElements(blocks[block], offset, snapshot, copied, chunk)
+		copied = copied + chunk
+	end
+
+	-- In the common frame every handle and link lands where it was, so the deltas are
+	-- nought and the loop only stamps the two fields that change every frame. A base or
+	-- handle shift rebases the fields that point at something; nought stays nought, which
+	-- is what says a field is not there.
+	local rebaseLinks = linkDelta ~= 0
+	local rebaseStrings = stringDelta ~= 0
+	local rebaseCallbacks = callbackDelta ~= 0
+	local rebaseData = dataDelta ~= 0
+
+	for index = 0, length - 1 do
+		local item = pointers[base + index]
+		if item == nil then
+			error("a memoized element is missing from the arena")
+		end
+
+		item.index = base + index
+		item.frame = frame
+
+		if rebaseLinks then
+			local value = item.childFirst
+			if value ~= 0 then
+				item.childFirst = value + linkDelta
+			end
+
+			value = item.childLast
+			if value ~= 0 then
+				item.childLast = value + linkDelta
+			end
+
+			value = item.nextSibling
+			if value ~= 0 then
+				item.nextSibling = value + linkDelta
+			end
+		end
+
+		if rebaseStrings then
+			local value = item.text
+			if value ~= 0 then
+				item.text = value + stringDelta
+			end
+
+			value = item.name
+			if value ~= 0 then
+				item.name = value + stringDelta
+			end
+
+			value = item.inputValue
+			if value ~= 0 then
+				item.inputValue = value + stringDelta
+			end
+		end
+
+		if rebaseCallbacks then
+			local value = item.onclick
+			if value ~= 0 then
+				item.onclick = value + callbackDelta
+			end
+
+			value = item.onmousemove
+			if value ~= 0 then
+				item.onmousemove = value + callbackDelta
+			end
+
+			value = item.onmousedown
+			if value ~= 0 then
+				item.onmousedown = value + callbackDelta
+			end
+
+			value = item.onmouseup
+			if value ~= 0 then
+				item.onmouseup = value + callbackDelta
+			end
+
+			value = item.ondblclick
+			if value ~= 0 then
+				item.ondblclick = value + callbackDelta
+			end
+
+			value = item.oninput
+			if value ~= 0 then
+				item.oninput = value + callbackDelta
+			end
+
+			value = item.onsubmit
+			if value ~= 0 then
+				item.onsubmit = value + callbackDelta
+			end
+
+			value = item.onchange
+			if value ~= 0 then
+				item.onchange = value + callbackDelta
+			end
+
+			value = item.onpress
+			if value ~= 0 then
+				item.onpress = value + callbackDelta
+			end
+
+			value = item.onpressend
+			if value ~= 0 then
+				item.onpressend = value + callbackDelta
+			end
+
+			value = item.onscroll
+			if value ~= 0 then
+				item.onscroll = value + callbackDelta
+			end
+
+			value = item.oncontextmenu
+			if value ~= 0 then
+				item.oncontextmenu = value + callbackDelta
+			end
+
+			value = item.ondrop
+			if value ~= 0 then
+				item.ondrop = value + callbackDelta
+			end
+
+			value = item.oncanvas
+			if value ~= 0 then
+				item.oncanvas = value + callbackDelta
+			end
+		end
+
+		if rebaseData then
+			local value = item.userdata
+			if value ~= 0 then
+				item.userdata = value + dataDelta
+			end
+		end
+	end
+end
+
 --- Builds a subtree and hands it back, reusing the one built last frame for the same key and
 --- an equal version.
 ---
@@ -1747,21 +1908,6 @@ function element.memo(key, version, build)
 		local last = base + length - 1
 		reserveSlots(last)
 		count = last
-
-		local copied = 0
-		local snapshot = entry.elements
-		while copied < length do
-			local slot = base + copied
-			local block = bit.rshift(slot - 1, SHIFT) + 1
-			local offset = bit.band(slot - 1, MASK)
-			local chunk = BLOCK - offset
-			if chunk > length - copied then
-				chunk = length - copied
-			end
-
-			copyElements(blocks[block], offset, snapshot, copied, chunk)
-			copied = copied + chunk
-		end
 
 		local stringBase = stringCount
 		local stringDelta = stringBase - entry.stringBase
@@ -1795,137 +1941,13 @@ function element.memo(key, version, build)
 		end
 		dataCount = dataBase + dataLength
 
-		-- In the common frame every handle and link lands where it was, so the deltas are
-		-- nought and the loop only stamps the two fields that change every frame. A base or
-		-- handle shift rebases the fields that point at something; nought stays nought, which
-		-- is what says a field is not there.
 		local linkDelta = base - entry.elementBase
-		local rebaseLinks = linkDelta ~= 0
-		local rebaseStrings = stringDelta ~= 0
-		local rebaseCallbacks = callbackDelta ~= 0
-		local rebaseData = dataDelta ~= 0
 
-		for index = 0, length - 1 do
-			local item = pointers[base + index]
-			if item == nil then
-				error("a memoized element is missing from the arena")
-			end
-
-			item.index = base + index
-			item.frame = frame
-
-			if rebaseLinks then
-				local value = item.childFirst
-				if value ~= 0 then
-					item.childFirst = value + linkDelta
-				end
-
-				value = item.childLast
-				if value ~= 0 then
-					item.childLast = value + linkDelta
-				end
-
-				value = item.nextSibling
-				if value ~= 0 then
-					item.nextSibling = value + linkDelta
-				end
-			end
-
-			if rebaseStrings then
-				local value = item.text
-				if value ~= 0 then
-					item.text = value + stringDelta
-				end
-
-				value = item.name
-				if value ~= 0 then
-					item.name = value + stringDelta
-				end
-
-				value = item.inputValue
-				if value ~= 0 then
-					item.inputValue = value + stringDelta
-				end
-			end
-
-			if rebaseCallbacks then
-				local value = item.onclick
-				if value ~= 0 then
-					item.onclick = value + callbackDelta
-				end
-
-				value = item.onmousemove
-				if value ~= 0 then
-					item.onmousemove = value + callbackDelta
-				end
-
-				value = item.onmousedown
-				if value ~= 0 then
-					item.onmousedown = value + callbackDelta
-				end
-
-				value = item.onmouseup
-				if value ~= 0 then
-					item.onmouseup = value + callbackDelta
-				end
-
-				value = item.ondblclick
-				if value ~= 0 then
-					item.ondblclick = value + callbackDelta
-				end
-
-				value = item.oninput
-				if value ~= 0 then
-					item.oninput = value + callbackDelta
-				end
-
-				value = item.onsubmit
-				if value ~= 0 then
-					item.onsubmit = value + callbackDelta
-				end
-
-				value = item.onchange
-				if value ~= 0 then
-					item.onchange = value + callbackDelta
-				end
-
-				value = item.onpress
-				if value ~= 0 then
-					item.onpress = value + callbackDelta
-				end
-
-				value = item.onpressend
-				if value ~= 0 then
-					item.onpressend = value + callbackDelta
-				end
-
-				value = item.onscroll
-				if value ~= 0 then
-					item.onscroll = value + callbackDelta
-				end
-
-				value = item.oncontextmenu
-				if value ~= 0 then
-					item.oncontextmenu = value + callbackDelta
-				end
-
-				value = item.ondrop
-				if value ~= 0 then
-					item.ondrop = value + callbackDelta
-				end
-
-				value = item.oncanvas
-				if value ~= 0 then
-					item.oncanvas = value + callbackDelta
-				end
-			end
-
-			if rebaseData then
-				local value = item.userdata
-				if value ~= 0 then
-					item.userdata = value + dataDelta
-				end
-			end
+		if element.restore ~= nil then
+			element.restore(base, length, frame, linkDelta, stringDelta, callbackDelta, dataDelta, blockPtrs,
+				entry.elements)
+		else
+			restoreElements(base, length, entry.elements, linkDelta, stringDelta, callbackDelta, dataDelta)
 		end
 
 		local rootIndex = base + entry.rootRel

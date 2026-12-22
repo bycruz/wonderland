@@ -1948,6 +1948,7 @@ end
 --- it loads, and this is the module that has declared them all by then.
 ---@type wonderland.Native?
 layout.library = okNative and type(nativeModule) == "table" and nativeModule or nil
+wonderlandElement.restore = layout.library ~= nil and layout.library.restore or nil
 
 -- The builds and solves, exposed so the equivalence test can compare them without
 -- depending on which path the JIT state switches the dispatch to.

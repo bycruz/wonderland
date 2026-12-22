@@ -421,6 +421,14 @@ local function runRandomized(prefix)
 	end
 end
 
+test.it("restores the same without the C library", function()
+	local restore = element.restore
+	element.restore = nil
+	local ok, message = pcall(runRandomized, "lua")
+	element.restore = restore
+	if not ok then error(message, 0) end
+end)
+
 test.it("restores randomized subtrees exactly like a fresh build", function()
 	runRandomized("jit-on")
 
