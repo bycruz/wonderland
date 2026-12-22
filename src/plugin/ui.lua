@@ -2741,6 +2741,65 @@ function UI:blink(ctx)
 	return true
 end
 
+--- Calls the app's tickers of a window that are due, and answers the earliest time one of them
+--- is due again, or `due` where that is sooner. See `UI:tick`, and `UI:frame`, which calls the
+--- ones that are due once it has the image the frame is drawn into.
+---@param self wonderland.plugin.UI
+---@param window wonderland.RenderWindow
+---@param at number
+---@param due number?
+---@return number?
+local function runTickers(self, window, at, due)
+	local tickers = self.tickers
+	local live = 0
+
+	for index = 1, #tickers do
+		local ticker = tickers[index]
+
+		if ticker.window == nil then
+			ticker.window = window
+		end
+
+		if not ticker.cancelled and ticker.window == window then
+			if ticker.due == nil or at >= ticker.due then
+				local wait = ticker.fn(at, window)
+
+				if wait == nil then
+					ticker.cancelled = true
+				else
+					ticker.due = at + math.max(wait, 0)
+				end
+			end
+
+			if not ticker.cancelled then
+				live = live + 1
+				tickers[live] = ticker
+
+				local nextAt = assert(ticker.due)
+
+				if nextAt <= at then
+					-- A callback that wants to be asked again straight away is one that is racing
+					-- the loop rather than the clock, and the loop is given no wait at all: it
+					-- comes round as fast as it can, which is what decoding a burst of frames out
+					-- of a file is.
+					due = earliest(due, at)
+				else
+					due = earliest(due, nextAt)
+				end
+			end
+		elseif not ticker.cancelled then
+			live = live + 1
+			tickers[live] = ticker
+		end
+	end
+
+	for index = #tickers, live + 1, -1 do
+		tickers[index] = nil
+	end
+
+	return due
+end
+
 --- What a screen has to do on its own, and when it next does it: a caret that blinks, a key held
 --- down in a field, and a gif moving on to its next frame. None of them is a whole screen -- a blink
 --- is one quad of the frame the gpu has, and a repeat is one character -- and all of them are what a
@@ -2870,52 +2929,7 @@ function UI:tick(window, handler)
 	-- frame out of a file on, and what a screen pacing itself to something other than the display
 	-- -- a video, an audio clock -- is driven by. A callback that answered nothing is done with,
 	-- and one that is done with is dropped here rather than kept to be asked again.
-	local tickers = self.tickers
-	local live = 0
-
-	for index = 1, #tickers do
-			local ticker = tickers[index]
-
-			if ticker.window == nil then
-				ticker.window = window
-			end
-
-			if not ticker.cancelled and ticker.window == window then
-				if ticker.due == nil or at >= ticker.due then
-					local wait = ticker.fn(at, window)
-
-					if wait == nil then
-						ticker.cancelled = true
-					else
-						ticker.due = at + math.max(wait, 0)
-					end
-				end
-
-				if not ticker.cancelled then
-					live = live + 1
-					tickers[live] = ticker
-
-					local nextAt = assert(ticker.due)
-
-					if nextAt <= at then
-						-- A callback that wants to be asked again straight away is one that is racing
-						-- the loop rather than the clock, and the loop is given no wait at all: it
-						-- comes round as fast as it can, which is what decoding a burst of frames out
-						-- of a file is.
-						due = earliest(due, at)
-					else
-						due = earliest(due, nextAt)
-					end
-				end
-			elseif not ticker.cancelled then
-				live = live + 1
-				tickers[live] = ticker
-			end
-		end
-
-	for index = #tickers, live + 1, -1 do
-			tickers[index] = nil
-		end
+	due = runTickers(self, window, at, due)
 
 	-- What the events left, drawn as soon as the display's time allows it. A frame that came too soon
 	-- to go out is one the event after it would have asked for again -- and an event that never comes
@@ -3149,6 +3163,18 @@ function UI:frame(window)
 		end
 
 		targeted = true
+
+		-- Taking the image is where a frame waits for the display, and what the app's tickers move --
+		-- a scroll easing, a playhead -- is read from the clock when they are called. Called before
+		-- the wait, the frame shows where things were a refresh earlier; called after it, each frame
+		-- reads the clock at the same point of its refresh, so equal refreshes get equal steps. A
+		-- ticker that is not due yet is left to the loop. What one asks for is drawn in this frame,
+		-- and stays asked: the next frame is the one an animation still moving wants, and it is that
+		-- frame's wait for the display that it is called after next.
+		runTickers(self, window, now(), nil)
+
+		owed = owed or ctx.owed
+		mustDraw = mustDraw or ctx.mustDraw
 	end
 
 	if owed then

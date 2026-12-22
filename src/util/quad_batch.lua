@@ -93,6 +93,10 @@ local VERTICES_PER_QUAD = 4
 local RUN_TEXTURE, RUN_FIRST = 0, 1
 local RUN_NUMBERS = 2
 
+-- The picture of a batch no run has been opened in: a number no texture is, so that what a quad
+-- samples can be compared with it by arithmetic as well as by `~=`.
+local NO_TEXTURE = -1
+
 local cornerArray = ffi.typeof("wl_corner[?]")
 local instanceArray = ffi.typeof("wl_instance[?]")
 local runArray = ffi.typeof("uint32_t[?]")
@@ -179,7 +183,7 @@ local DEFAULT_CAPACITY = 1024
 ---@field quads number # How many are in it
 ---@field capacity number # How many fit before it grows
 ---@field request wonderland.QuadBatch.Request # the quad a `From` call writes: see below
----@field texture number? # The texture a run is drawn from
+---@field texture number # The texture a run is drawn from, `NO_TEXTURE` before the first
 ---@field scaleX number # How many pixels one of a quad's x coordinates is worth
 ---@field scaleY number # and one of its y coordinates, which is what keeps a corner round
 local QuadBatch = {}
@@ -195,7 +199,7 @@ function batch.new(capacity)
 		corners = cornerArray(VERTICES_PER_QUAD),
 		runs = runArray(capacity * RUN_NUMBERS),
 		runCount = 0,
-		texture = nil,
+		texture = NO_TEXTURE,
 		quads = 0,
 		capacity = capacity,
 		scaleX = 1,
@@ -258,7 +262,7 @@ end
 function QuadBatch:reset()
 	self.quads = 0
 	self.runCount = 0
-	self.texture = nil
+	self.texture = NO_TEXTURE
 end
 
 --- Appends quads that were built already, keeping their draw order, and the runs they sample.
@@ -369,7 +373,7 @@ function QuadBatch:truncate(quads)
 		self.runCount = self.runCount - 1
 	end
 
-	self.texture = nil
+	self.texture = NO_TEXTURE
 end
 
 -- A colour as the byte a vertex keeps it in, and what a byte comes to: a colour is a fraction of
@@ -856,14 +860,20 @@ function QuadBatch:roundQuadFrom()
 		self:reserve(self.capacity + 1)
 	end
 
-	if r.texture ~= self.texture then
-		local run = self.runCount * RUN_NUMBERS
+	-- The run is written without a branch: the slot after the last run is filled whatever the
+	-- picture, and counted only when the picture is another one. A branch here is an exit the
+	-- recorder starts a side trace from whenever a cover follows a box, and that side trace
+	-- inherits everything the walk keeps alive -- more than the register allocator can coalesce,
+	-- so it aborted again and again through a scroll. The slot is in range: every run holds at
+	-- least one quad, so there are never more runs than the quads before this one.
+	local texture = r.texture
+	local run = self.runCount * RUN_NUMBERS
+	local runs = self.runs
 
-		self.runs[run + RUN_TEXTURE] = r.texture
-		self.runs[run + RUN_FIRST] = at
-		self.runCount = self.runCount + 1
-		self.texture = r.texture
-	end
+	runs[run + RUN_TEXTURE] = texture
+	runs[run + RUN_FIRST] = at
+	self.runCount = self.runCount + math.min(1, math.abs(texture - self.texture))
+	self.texture = texture
 
 	local instance = self.instances[at]
 

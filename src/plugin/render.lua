@@ -553,7 +553,8 @@ function RenderPlugin:createContext(window, swapchain)
 		corners = ffi.new("wl_corner[?]", QuadBatch.CORNERS),
 		version = 0,
 		cornerCapacity = QuadBatch.CORNERS,
-		clear = { r = 0.0, g = 0.0, b = 0.0, a = 1.0 },
+		-- Nothing at all in a window that can be seen through, for the screen to put its own ground on.
+		clear = { r = 0.0, g = 0.0, b = 0.0, a = window.hasAlpha and 0.0 or 1.0 },
 		quadPipeline = quadPipeline,
 		quadIndex = quadIndex,
 		runCapacity = 0,

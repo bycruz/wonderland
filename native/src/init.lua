@@ -15,19 +15,22 @@ ffi.cdef [[
 	int wl_native_solve(void *nodes, const void *childIndices, void *bars,
 		const void *sliders, void *levels, uint32_t root, double width, double height,
 		uint32_t capacity);
-	int wl_native_build(void *nodes, void *childIndices, void *bars, void *records,
-		const void *styles, void *const *blocks, const void *runInfo, uint32_t runCount,
-		uint32_t rootElement, uint32_t elementCount, void *buildElement, void *buildParent,
-		void *buildSlot, void *out, void *runNodes, void *runHandles, uint32_t capacity);
-	int wl_native_mark(void *nodes, const void *childIndices, void *const *blocks,
-		uint32_t elementCount, void *markIndex, void *markX, void *markY, void *markZ,
-		void *hitElement, void *hitZ, void *hitOrder, void *hitStyles,
-		void *pointerHovered, void *out, uint32_t index, double x, double y,
-		double parentX, double parentY, int32_t pressed, uint32_t capacity);
-	int wl_native_hover(const void *nodes, const void *childIndices, void *const *blocks,
-		uint32_t elementCount, void *stackIndex, void *stackX, void *stackY, void *stackZ,
-		void *hitIndex, void *hitX, void *hitY, void *hitZ, void *hitOrder, void *out,
-		uint32_t root, double x, double y, uint32_t capacity);
+	// The whole numbers first in each of these, so that they are in registers. What does not fit there goes on
+	// the stack, where Apple's ARM packs a number of four bytes into four and everything else gives it eight,
+	// and a call LuaJIT has compiled gets that wrong: the build was given an element that was not there.
+	int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t elementCount,
+		uint32_t capacity, void *nodes, void *childIndices, void *bars, void *records,
+		const void *styles, void *const *blocks, const void *runInfo, void *buildElement,
+		void *buildParent, void *buildSlot, void *out, void *runNodes, void *runHandles);
+	int wl_native_mark(uint32_t elementCount, uint32_t index, int32_t pressed,
+		uint32_t capacity, void *nodes, const void *childIndices, void *const *blocks,
+		void *markIndex, void *markX, void *markY, void *markZ, void *hitElement, void *hitZ,
+		void *hitOrder, void *hitStyles, void *pointerHovered, void *out, double x, double y,
+		double parentX, double parentY);
+	int wl_native_hover(uint32_t elementCount, uint32_t root, uint32_t capacity,
+		const void *nodes, const void *childIndices, void *const *blocks, void *stackIndex,
+		void *stackX, void *stackY, void *stackZ, void *hitIndex, void *hitX, void *hitY,
+		void *hitZ, void *hitOrder, void *out, double x, double y);
 ]]
 
 ---@alias wonderland.Native.Solve fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, sliders: ffi.ptr<unknown>, levels: ffi.ptr<unknown>, root: number, width: number, height: number, capacity: number)
@@ -285,9 +288,9 @@ function native.bind(offsets)
 	local function runBuild(nodes, childIndices, bars, records, styles, blocks, runInfo, runCount,
 		rootElement, elementCount, buildElement, buildParent, buildSlot, out, runNodes,
 		runHandles, capacity)
-		local status = buildNative(nodes, childIndices, bars, records, styles, blocks, runInfo,
-			runCount, rootElement, elementCount, buildElement, buildParent, buildSlot, out,
-			runNodes, runHandles, capacity)
+		local status = buildNative(runCount, rootElement, elementCount, capacity, nodes, childIndices, bars,
+			records, styles, blocks, runInfo, buildElement, buildParent, buildSlot, out, runNodes,
+			runHandles)
 
 		if status ~= 0 then
 			error("wonderland-native: build failed with status " .. tostring(status))
@@ -319,9 +322,9 @@ function native.bind(offsets)
 	local function runMark(nodes, childIndices, blocks, elementCount, markIndex, markX, markY,
 		markZ, hitElement, hitZ, hitOrder, hitStyles, pointerHovered, out, index, x, y,
 		parentX, parentY, pressed, capacity)
-		local status = markNative(nodes, childIndices, blocks, elementCount, markIndex, markX,
-			markY, markZ, hitElement, hitZ, hitOrder, hitStyles, pointerHovered, out,
-			index, x, y, parentX, parentY, pressed, capacity)
+		local status = markNative(elementCount, index, pressed, capacity, nodes, childIndices, blocks, markIndex,
+			markX, markY, markZ, hitElement, hitZ, hitOrder, hitStyles, pointerHovered, out, x, y,
+			parentX, parentY)
 
 		if status ~= 0 then
 			if status == 1 then
@@ -357,9 +360,8 @@ function native.bind(offsets)
 	---@param capacity number
 	local function runHover(nodes, childIndices, blocks, elementCount, stackIndex, stackX,
 		stackY, stackZ, hitIndex, hitX, hitY, hitZ, hitOrder, out, root, x, y, capacity)
-		local status = hoverNative(nodes, childIndices, blocks, elementCount, stackIndex,
-			stackX, stackY, stackZ, hitIndex, hitX, hitY, hitZ, hitOrder, out, root, x,
-			y, capacity)
+		local status = hoverNative(elementCount, root, capacity, nodes, childIndices, blocks, stackIndex, stackX,
+			stackY, stackZ, hitIndex, hitX, hitY, hitZ, hitOrder, out, x, y)
 
 		if status ~= 0 then
 			if status == 1 then

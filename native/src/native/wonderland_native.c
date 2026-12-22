@@ -899,12 +899,11 @@ static int wl_build_add(wl_node *nodes, wl_record *records, wl_bar *bars,
 // Screen:build, sizeToRun and pushChildren in layout.lua: the nodes of one element tree in
 // depth first order, the runs of child indices that go with them and the screen's runs
 // mapping's inputs. Returns 0, or a nonzero status when the tree does not fit the arrays.
-EXPORT int wl_native_build(wl_node *nodes, uint32_t *childIndices, wl_bar *bars,
-	wl_record *records, const wl_style *styles, wl_element *const *blocks,
-	const wl_run_info *runInfo, uint32_t runCount, uint32_t rootElement,
-	uint32_t elementCount, uint32_t *buildElement, uint32_t *buildParent,
-	uint32_t *buildSlot, uint32_t *out, uint32_t *runNodes, uint32_t *runHandles,
-	uint32_t capacity)
+EXPORT int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t elementCount,
+	uint32_t capacity, wl_node *nodes, uint32_t *childIndices, wl_bar *bars, wl_record *records,
+	const wl_style *styles, wl_element *const *blocks, const wl_run_info *runInfo,
+	uint32_t *buildElement, uint32_t *buildParent, uint32_t *buildSlot, uint32_t *out,
+	uint32_t *runNodes, uint32_t *runHandles)
 {
 	uint32_t top = 1;
 	uint32_t count = 0;
@@ -1054,12 +1053,11 @@ EXPORT int wl_native_build(wl_node *nodes, uint32_t *childIndices, wl_bar *bars,
 // The stack arrays are the screen's own; out receives marked, hover count, hover key and
 // hover tag. Returns 0, or 1 when a node is out of the arrays, or 2 when an element is
 // missing.
-EXPORT int wl_native_mark(wl_node *nodes, const uint32_t *childIndices,
-	wl_element *const *blocks, uint32_t elementCount, uint32_t *markIndex,
-	double *markX, double *markY, int32_t *markZ, uint32_t *hitElement,
+EXPORT int wl_native_mark(uint32_t elementCount, uint32_t index, int32_t pressed,
+	uint32_t capacity, wl_node *nodes, const uint32_t *childIndices, wl_element *const *blocks,
+	uint32_t *markIndex, double *markX, double *markY, int32_t *markZ, uint32_t *hitElement,
 	int32_t *hitZ, uint32_t *hitOrder, uint8_t *hitStyles, uint32_t *pointerHovered,
-	double *out, uint32_t index, double x, double y, double parentX, double parentY,
-	int32_t pressed, uint32_t capacity)
+	double *out, double x, double y, double parentX, double parentY)
 {
 	if (capacity < 2 || index == 0 || index > capacity) return 1;
 
@@ -1175,11 +1173,11 @@ EXPORT int wl_native_mark(wl_node *nodes, const uint32_t *childIndices,
 // reaches them, and the topmost box that takes the pointer. out receives the hit count,
 // blockZ and blockOrder. Returns 0, or 1 when a node is out of the arrays, or 2 when an
 // element is missing.
-EXPORT int wl_native_hover(const wl_node *nodes, const uint32_t *childIndices,
-	wl_element *const *blocks, uint32_t elementCount, uint32_t *stackIndex,
-	double *stackX, double *stackY, int32_t *stackZ, uint32_t *hitIndex,
-	double *hitX, double *hitY, int32_t *hitZ, uint32_t *hitOrder, double *out,
-	uint32_t root, double x, double y, uint32_t capacity)
+EXPORT int wl_native_hover(uint32_t elementCount, uint32_t root, uint32_t capacity,
+	const wl_node *nodes, const uint32_t *childIndices, wl_element *const *blocks,
+	uint32_t *stackIndex, double *stackX, double *stackY, int32_t *stackZ, uint32_t *hitIndex,
+	double *hitX, double *hitY, int32_t *hitZ, uint32_t *hitOrder, double *out, double x,
+	double y)
 {
 	if (capacity < 2 || root == 0 || root > capacity) return 1;
 
