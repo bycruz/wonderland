@@ -830,3 +830,34 @@ test.it("packs what is still drawn again once most of the sheets is forgotten gl
 		test.truthy(texture ~= released[index], "and what is drawn is in none of the pictures that were")
 	end
 end)
+
+test.it("keeps the widths a line was cut to with the line", function()
+	local atlas = Atlas.new(aFaceOf({ 0x41, 0x2026 }, 8), 16)
+	local font = Font.new(atlas, { spec = { pixelHeight = 16 }, load = function(_, _) return nil end })
+	local whole = font:getRun("AAAAAAAA")
+	local cut = font:getRun("AAAAAAAA", 40)
+
+	test.truthy(cut ~= whole and cut.width <= 40)
+	test.equal(font:getRun("AAAAAAAA", 40), cut, "the same width is the same line")
+	test.equal(font:getRun("AAAAAAAA", 64), whole, "and a width it fits is the line itself")
+	test.truthy(font:getRun("AAAAAAAA", 32) ~= cut)
+	test.equal(font:getRun("AAAAAAAA", 40), cut, "with another width kept beside it")
+	test.equal(font.runCount, 1, "a cut takes no place among the lines the font keeps")
+
+	collectgarbage()
+	collectgarbage("stop")
+	local before = collectgarbage("count")
+
+	for _ = 1, 1000 do font:getRun("AAAAAAAA", 40) end
+
+	local grown = collectgarbage("count") - before
+	collectgarbage("restart")
+	test.less(grown, 8, "a line that was cut before is found without making anything")
+
+	-- A window being resized cuts it to a width a frame.
+	for width = 20, 60 do font:getRun("AAAAAAAA", width + 0.5) end
+
+	local kept = 0
+	for _ in pairs(assert(whole.cuts)) do kept = kept + 1 end
+	test.truthy(kept <= 8, "and no more of them are kept than a line is drawn at")
+end)

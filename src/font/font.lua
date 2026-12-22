@@ -73,6 +73,8 @@ end
 ---@field glyphs wonderland.font.PlacedGlyph[]? # `wl_glyph`, one per glyph in the order they are drawn, nothing for an empty line
 ---@field count number # How many, since the array is not a Lua one
 ---@field id number # Stable for the life of the run: what a frame compares to tell whether a line changed
+---@field cuts table<number, wonderland.font.Run>? # The same line cut to a width, by the width
+---@field cutCount number?
 ---@field view wl_run_view? # `wl_run_view`: the same run as the C walk reads it
 
 --- One glyph of a run, placed from the run's top left corner. The language server cannot see an
@@ -111,16 +113,9 @@ local nextRunId = 0
 -- line that was cut can be told from a line that ends that way.
 local ELLIPSIS = 0x2026
 
---- Whether a measurement is of a string drawn as it is or of one cut to a width.
----@param text string
----@param maxWidth number?
-local function keyOf(text, maxWidth)
-	if maxWidth == nil then
-		return text
-	end
-
-	return string.format("%s\1%.2f", text, maxWidth)
-end
+-- How many widths one line is kept cut to: a title is drawn in a list, on a card and in the bar, and a
+-- window being resized cuts it to another width a frame.
+local CUTS_KEPT = 8
 
 --- One face at one pixel height, with whatever follows it for the characters it does not draw.
 ---@class wonderland.font.Font
@@ -423,24 +418,32 @@ function Font:getRun(text, maxWidth)
 	-- the pictures of a font no screen has measured a line in for a long time.
 	self.used = true
 
-	-- A line that fits the width it is cut to is the line with no width at all: measuring it again
-	-- would be a second cache entry for every width a window was ever drawn at.
-	if maxWidth ~= nil then
-		local whole = self:getRun(text)
+	-- What a line cut to a width comes to is kept with the line, so that finding it again is a lookup
+	-- by a number: a key made of the two would be a string for every line of every frame that cuts it.
+	local whole = nil ---@type wonderland.font.Run?
 
+	if maxWidth ~= nil then
+		whole = self:getRun(text)
+
+		-- A line that fits the width it is cut to is the line with no width at all.
 		if whole.width <= maxWidth then
 			return whole
 		end
 	end
 
-	local key = keyOf(text, maxWidth)
-	local cached = self.runs[key]
+	local cached
+
+	if whole ~= nil then
+		cached = whole.cuts ~= nil and whole.cuts[maxWidth] or nil
+	else
+		cached = self.runs[text]
+	end
 
 	if cached ~= nil then
 		return cached
 	end
 
-	if self.runCount >= RUN_CACHE_LIMIT then
+	if whole == nil and self.runCount >= RUN_CACHE_LIMIT then
 		-- The oldest lines are dropped rather than all of them: see `RUN_CACHE_LIMIT`.
 		local recent, at = self.recent, self.recentAt
 		if recent == nil or at == nil then error("the run cache has no eviction cursor") end
@@ -668,7 +671,19 @@ function Font:getRun(text, maxWidth)
 	view = newRunView(array, lines, widest, lineStep * lineCount, drawn, lineCount),
 	}
 
-	self.runs[key] = run
+	if whole ~= nil then
+		local count = whole.cutCount or 0
+
+		if whole.cuts == nil or count >= CUTS_KEPT then
+			whole.cuts, count = {}, 0
+		end
+
+		whole.cuts[assert(maxWidth)], whole.cutCount = run, count + 1
+
+		return run
+	end
+
+	self.runs[text] = run
 	self.runCount = self.runCount + 1
 
 	local recent = self.recent
@@ -678,7 +693,7 @@ function Font:getRun(text, maxWidth)
 		self.recent, self.recentAt = recent, 1
 	end
 
-	recent[self.recentAt] = key
+	recent[self.recentAt] = text
 	self.recentAt = self.recentAt % RUN_CACHE_LIMIT + 1
 
 	return run

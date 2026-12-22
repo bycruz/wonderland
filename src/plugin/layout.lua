@@ -575,7 +575,6 @@ end
 ---@field key fun(self: wonderland.plugin.Layout<Message>, window: wonderland.RenderWindow, key: string, modifiers: winit.KeyModifiers?, typed: string): Message | wonderland.plugin.Layout.Internal?
 ---@field keyRepeatDelay number # The wait before a held key repeats, in seconds
 ---@field keyRepeatInterval number # And the time between the repeats after it, nought for none of them
----@field cutCache table<wonderland.Layout.Screen, table<number, wonderland.plugin.Layout.Cut>> # The last cut line per node, by screen
 local Layout = {}
 Layout.__index = Layout
 
@@ -590,7 +589,6 @@ function Layout.new(view, textPlugin, renderPlugin) ---@return wonderland.plugin
 	contexts = {},
 	textPlugin = textPlugin,
 	renderPlugin = renderPlugin,
-	cutCache = {},
 	keyRepeatDelay = KEY_REPEAT_DELAY,
 	keyRepeatInterval = KEY_REPEAT_INTERVAL,
 	}, Layout)
@@ -861,18 +859,6 @@ local cutStackCapacity = 256
 local CUT_ELLIPSIS = style.PRESENT.ellipsis
 local CUT_WIDTH = style.PRESENT.width
 local CUT_ABS = style.ABS
-local CUT_STYLE_BITS = bit.bor(CUT_ELLIPSIS, CUT_WIDTH)
-
--- One node's last cut line and what measured it: the whole line's run id, the room the
--- cut was made in, the font it was measured in and the style bits the cut reads. A frame
--- that builds the same line into the same room reads the cut run back rather than asking
--- the font to look it up again.
----@class wonderland.plugin.Layout.Cut
----@field runId number
----@field width number
----@field font wonderland.font.Font
----@field mask number
----@field run wonderland.font.Run
 
 --- The lines of a screen that asked to be cut, each with the room it has, left in `cutNode` and
 --- `cutWidth`.
@@ -974,9 +960,8 @@ end
 ---@param root number
 ---@param right number # Where the room the screen has ends
 ---@param fontManager FontManager
----@param cache table<number, wonderland.plugin.Layout.Cut>? # The screen's last cuts, nil to measure every line
 ---@return boolean moved
-local function cutInto(screen, root, right, fontManager, cache)
+local function cutInto(screen, root, right, fontManager)
 	local cuts, nodes, widths = Layout.collectCuts(screen, root, right, nativeCuts ~= nil and not DISABLE_NATIVE)
 	local refs, screenRuns = screen.refs, screen.runs
 	local moved = false
@@ -990,29 +975,8 @@ local function cutInto(screen, root, right, fontManager, cache)
 		local font = fontManager:get(element.fontId)
 
 		if font ~= nil then
-			local run
-			local nodeRun, runId = node.run, node.runId
-			local mask = bit.band(node.styleFlags, CUT_STYLE_BITS)
-			---@type wonderland.plugin.Layout.Cut?
-			local cut = cache ~= nil and cache[at] or nil
-
-			if cut ~= nil and cut.runId == runId and cut.width == width
-				and cut.font == font and cut.mask == mask then
-				font.used = true
-				run = cut.run
-			else
-				run = font:getRun(assert(strings[element.text]), width)
-
-				if cache ~= nil then
-					if cut == nil then
-						cut = {}
-						cache[at] = cut
-					end
-
-					cut.runId, cut.width, cut.font, cut.mask, cut.run =
-						runId, width, font, mask, run
-				end
-			end
+			local nodeRun = node.run
+			local run = font:getRun(assert(strings[element.text]), width)
 
 			if run ~= screenRuns[nodeRun] then
 				screenRuns[nodeRun] = run
@@ -1024,7 +988,7 @@ local function cutInto(screen, root, right, fontManager, cache)
 				-- row is solved again, and the duration beside a title moves to the title's new
 				-- end. A box whose width the style fixed is the size it was, so its cut line
 				-- changes nothing the solve reads.
-				if bit.band(mask, CUT_WIDTH) == 0 then
+				if bit.band(node.styleFlags, CUT_WIDTH) == 0 then
 					if node.widthUnit ~= CUT_ABS or node.wantWidth ~= run.width then
 						moved = true
 					end
@@ -1040,15 +1004,14 @@ end
 
 --- Lines too wide for the room they have, cut to it with an ellipsis where they were cut: what a
 --- title in a list of them is. Only a node that asked for it is cut -- see `:ellipsis` -- and the
---- line it is cut to is kept by the font, which holds a line by the string and the width it was
---- cut to, so a repaint of the same screen measures nothing.
+--- line it is cut to is kept by the font with the line it was cut from, so a repaint of the same
+--- screen measures nothing.
 ---@param screen wonderland.Layout.Screen
 ---@param root number # The node the screen was built from
 ---@param width number # The window, which is the room the screen itself has
----@param uncached boolean? # Measure every line rather than reusing the screen's last cut, for the equivalence test
 ---@return boolean moved # Whether a cut changed a size the solve reads, which is what wants it solved again
 ---@param self wonderland.plugin.Layout
-function Layout:cutLines(screen, root, width, uncached)
+function Layout:cutLines(screen, root, width)
 	local shared = self.renderPlugin and self.renderPlugin.sharedResources
 	local fontManager = shared and shared.fontManager
 
@@ -1056,23 +1019,7 @@ function Layout:cutLines(screen, root, width, uncached)
 		return false
 	end
 
-	if uncached then
-		return cutInto(screen, root, width, fontManager, nil)
-	end
-
-	local caches = self.cutCache
-	if caches == nil then
-		caches = {}
-		self.cutCache = caches
-	end
-
-	local cache = caches[screen]
-	if cache == nil then
-		cache = {}
-		caches[screen] = cache
-	end
-
-	return cutInto(screen, root, width, fontManager, cache)
+	return cutInto(screen, root, width, fontManager)
 end
 
 --- The size a screen of this window is solved at: the surface it is drawn into rather than the
