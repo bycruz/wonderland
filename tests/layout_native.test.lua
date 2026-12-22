@@ -764,7 +764,7 @@ local function textTree(seed, depth)
 	return box
 end
 
-test.skipIf(not nativeAvailable)("the lines to measure and the lines to cut are the same found in C", function()
+test.skipIf(not nativeAvailable or os.getenv("WL_NATIVE") == "0")("the lines to measure and the lines to cut are the same found in C", function()
 	local seed = { at = 7 }
 	local texts, cuts = 0, 0
 
