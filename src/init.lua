@@ -48,7 +48,7 @@ local embedded = require("wonderland.font.embedded")
 ---@field time wonderland.time.Time # Seconds on a clock that only goes forwards
 ---@field app fun<Message>(title: string?): wonderland.App<Message>
 ---@field run fun(app: wonderland.App)
----@field embedFont fun(name: string, content: string): string # Names a face by its bytes, for `sty():font`
+---@field embedFont fun(name: string, content: string, weight: number?): string # Names a face by its bytes, for `sty():font`
 local wonderland = {
 	div = element.div,
 	text = element.text,

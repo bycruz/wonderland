@@ -221,6 +221,21 @@ function Font:atlasFor(codepoint)
 	return self:atlasAfter(codepoint)
 end
 
+--- The line height a fallback is read at for its letters to be the size of the first face's. A size
+--- is how tall a line is, and a font of Chinese or Japanese has far taller lines for the same letters:
+--- read at the first face's height, its characters come out a sixth smaller than the text around them.
+--- A face is only ever grown, and one that does not say how large its letters are is left as it was.
+---@param first wonderland.font.Atlas
+---@param face wonderland.font.Face
+---@return number
+local function matchedHeight(first, face)
+	local height = first.pixelHeight
+	local ownEm, faceEm = first.face.em, face.em
+	if ownEm == nil or faceEm == nil then return height end
+	local ratio = ownEm(first.face, height) / faceEm(face, height)
+	return math.floor(height * math.max(1, math.min(1.5, ratio)) + 0.5)
+end
+
 --- The faces after the first that draw a character, reading fallbacks until one of them does.
 ---@param codepoint number
 ---@return wonderland.font.Atlas
@@ -243,7 +258,7 @@ function Font:atlasAfter(codepoint)
 		local face = self.load(fallback[1], fallback[2])
 
 		if face ~= nil then
-			local atlas = Atlas.new(face, first.pixelHeight, {
+			local atlas = Atlas.new(face, matchedHeight(first, face), {
 				pictures = first.pictures,
 			})
 
@@ -395,7 +410,7 @@ local function shapeAll(self, text, count)
 			-- pay for on every line of new text.
 			local whole = piece.from == 1 and piece.to == #text
 			shaped = reader.shape(piece.atlas.face, whole and text or text:sub(piece.from, piece.to),
-				self.pixelHeight)
+				piece.atlas.pixelHeight)
 			piece.shaped = shaped
 		end
 

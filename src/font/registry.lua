@@ -124,7 +124,7 @@ local PREFERRED = {
 		"FreeSerif", "Nimbus Roman" },
 	monospace = { "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Consolas", "Menlo",
 		"Monaco", "Courier New", "FreeMono", "Hack", "JetBrains Mono" },
-	cjk = { "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK JP", "Noto Sans CJK KR",
+	cjk = { "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR",
 		"Noto Sans SC", "Noto Sans TC", "Noto Sans JP", "Noto Sans KR", "Source Han Sans SC",
 		"WenQuanYi Zen Hei", "Microsoft YaHei", "PingFang SC", "Malgun Gothic", "Meiryo",
 		"Droid Sans Fallback" },
@@ -419,11 +419,12 @@ end
 -- than a closure over the list: a closure made in `fallbacks` is an FNEW in the trace that resolves
 -- a font, and the return that closes over it is the "UCLO is NYI" the recorder gives up on.
 ---@param paths string[]
----@param seen table<string, boolean>
+---@param seen table<string, number> # The face to open each path at
 ---@param path string?
-local function keepFallback(paths, seen, path)
+---@param index number?
+local function keepFallback(paths, seen, path, index)
 	if path ~= nil and seen[path] == nil then
-		seen[path] = true
+		seen[path] = index or 0
 		paths[#paths + 1] = path
 	end
 end
@@ -436,12 +437,15 @@ end
 --- The scripts come after the emoji font -- a font of pictures holds many symbols and no letters -- and
 --- before the default, which fontconfig answers a script with even where it has nothing of it.
 ---@param family string
----@return string[]
-function Registry:fallbacks(family)
+---@param weight number? # What the line is set at, for a script whose font has more than one
+---@return string[] paths
+---@return table<string, number> indexes # Which face of each path to open
+function Registry:fallbacks(family, weight)
 	local paths, seen = {}, {}
 
-	keepFallback(paths, seen, self:path(family))
-	keepFallback(paths, seen, self:firstNamed(PREFERRED.cjk, "cjk", 400, false)?.path)
+	keepFallback(paths, seen, self:path(family, { weight = weight }))
+	local cjk = self:firstNamed(PREFERRED.cjk, "cjk", weight or 400, false)
+	keepFallback(paths, seen, cjk?.path, cjk?.index)
 	keepFallback(paths, seen, self:firstNamed(PREFERRED.emoji, "emoji", 400, false)?.path)
 
 	for _, script in ipairs(SCRIPTS) do
@@ -450,7 +454,7 @@ function Registry:fallbacks(family)
 
 	keepFallback(paths, seen, self:default())
 
-	return paths
+	return paths, seen
 end
 
 return Registry

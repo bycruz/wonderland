@@ -83,7 +83,7 @@ end
 --- the one this process shares.
 ---@class FontManager.Registry
 ---@field path fun(self: FontManager.Registry, family: string, opts: { weight: number?, italic: boolean? }): string?, number?
----@field fallbacks fun(self: FontManager.Registry, family: string): string[]?
+---@field fallbacks fun(self: FontManager.Registry, family: string, weight: number?): string[]?, table<string, number>?
 ---@field default fun(self: FontManager.Registry): string?, number?
 
 ---@class FontManager
@@ -250,7 +250,7 @@ function FontManager:resolve(spec)
 		return known
 	end
 
-	local data = spec.family ~= nil and embedded.get(spec.family) or nil
+	local data = spec.family ~= nil and embedded.get(spec.family, spec.weight or DEFAULT_WEIGHT) or nil
 	---@type string?
 	local path
 	---@type number?
@@ -262,7 +262,7 @@ function FontManager:resolve(spec)
 
 	if data ~= nil then
 		path = "\1embedded:" .. assert(spec.family)
-		face, err = self:embeddedFace(assert(spec.family), data)
+		face, err = self:embeddedFace(data.name, data.content)
 	else
 		path, index = self:where(spec)
 
@@ -285,12 +285,14 @@ function FontManager:resolve(spec)
 	local seen = { [assert(path)] = true }
 
 	---@type string[]
-	local fallbackPaths = self.registry:fallbacks(data ~= nil and "sans-serif" or spec.family or "sans-serif") or {}
+	local fallbackPaths, fallbackIndexes = self.registry:fallbacks(
+		data ~= nil and "sans-serif" or spec.family or "sans-serif", spec.weight or DEFAULT_WEIGHT)
+	fallbackPaths = fallbackPaths or {}
 
 	for _, fallback in ipairs(fallbackPaths) do
 		if not seen[fallback] then
 			seen[fallback] = true
-			fallbacks[#fallbacks + 1] = { fallback, 0 }
+			fallbacks[#fallbacks + 1] = { fallback, fallbackIndexes ~= nil and fallbackIndexes[fallback] or 0 }
 		end
 	end
 

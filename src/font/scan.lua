@@ -157,6 +157,10 @@ local function readerOf(file)
 	end
 end
 
+-- FreeType and HarfBuzz both read the weight to open a variable font at from the upper half of a
+-- face's index. The other platforms' readers take the index as a place in a collection alone.
+local OPENS_INSTANCES = jit.os == "Linux" and rawget(jit, "android") ~= true
+
 --- Every face of one font file, added to the index. A file that is not a font, that is cut off, or
 --- that holds no name to be found by is skipped rather than raised: a font directory holds whatever
 --- has been put in it, and a file nothing can read is a font missing from a list, not a crash.
@@ -175,8 +179,17 @@ local function indexFile(path, faces)
 			local names = sfnt.names(reader, offset)
 
 			if names ~= nil then
-				faces[#faces + 1] = { path = path, family = names.family, subfamily = names.subfamily,
-					weight = names.weight, italic = names.italic, index = at - 1 }
+				local weights = OPENS_INSTANCES and sfnt.weights(reader, offset) or nil
+
+				if weights == nil then
+					faces[#faces + 1] = { path = path, family = names.family, subfamily = names.subfamily,
+						weight = names.weight, italic = names.italic, index = at - 1 }
+				else
+					for _, named in ipairs(weights) do
+						faces[#faces + 1] = { path = path, family = names.family, subfamily = names.subfamily,
+							weight = named.weight, italic = names.italic, index = at - 1 + named.instance * 65536 }
+					end
+				end
 			end
 		end
 	end

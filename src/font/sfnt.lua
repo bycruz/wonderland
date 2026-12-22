@@ -265,6 +265,62 @@ function sfnt.names(reader, offset)
 	}
 end
 
+--- The weights a variable font names, each with the number FreeType opens it by, or nothing where
+--- the font has no weight axis. Such a font is one file for every weight, and what is drawn when no
+--- weight is asked for is where its axis rests -- which for Noto Sans CJK is the thinnest it has.
+--- An instance that also moves another axis, a condensed one say, is a different design and is left out.
+---@param reader wonderland.font.Reader
+---@param offset number # Where the font starts, as `sfnt.offsets` answers it
+---@return { instance: number, weight: number }[]?
+function sfnt.weights(reader, offset)
+	local header = reader(offset, 12)
+	if header == nil or #header < 12 then return nil end
+
+	local tables = u16(header, 5)
+	if tables == 0 or tables > MAX_TABLES then return nil end
+
+	local directory = reader(offset + 12, tables * 16)
+	if directory == nil or #directory < tables * 16 then return nil end
+
+	local at, length = 0, 0
+	for index = 0, tables - 1 do
+		local record = index * 16 + 1
+		if directory:sub(record, record + 3) == "fvar" then
+			at, length = u32(directory, record + 8), u32(directory, record + 12)
+		end
+	end
+	if at == 0 or length < 16 or length > MAX_TABLE then return nil end
+
+	local fvar = reader(at, length)
+	if fvar == nil or #fvar < length then return nil end
+
+	local axesAt, axisCount, axisSize = u16(fvar, 5), u16(fvar, 9), u16(fvar, 11)
+	local instanceCount, instanceSize = u16(fvar, 13), u16(fvar, 15)
+	local rests, weightAxis = {}, nil
+	for axis = 1, axisCount do
+		local record = axesAt + (axis - 1) * axisSize + 1
+		rests[axis] = u32(fvar, record + 8)
+		if fvar:sub(record, record + 3) == "wght" then weightAxis = axis end
+	end
+	if weightAxis == nil then return nil end
+
+	local weights = {}
+	local instancesAt = axesAt + axisCount * axisSize
+	for instance = 1, instanceCount do
+		local coordinates = instancesAt + (instance - 1) * instanceSize + 5
+		local plain = true
+		for axis = 1, axisCount do
+			if axis ~= weightAxis and u32(fvar, coordinates + (axis - 1) * 4) ~= rests[axis] then plain = false end
+		end
+		-- A coordinate is a 16.16 number, and its whole part is the weight as CSS counts it.
+		local weight = u16(fvar, coordinates + (weightAxis - 1) * 4)
+		if plain and weight >= 100 and weight <= 900 then
+			weights[#weights + 1] = { instance = instance, weight = weight }
+		end
+	end
+	return #weights > 0 and weights or nil
+end
+
 --- Whether a file is a collection of fonts rather than one font: several faces in one file, which
 --- is what a machine ships where the same outlines are set at four weights.
 ---@param reader wonderland.font.Reader

@@ -33,6 +33,7 @@ end
 ---@field weight number?
 ---@field italic boolean?
 ---@field subfamily string?
+---@field em (fun(self: wonderland.font.Face, pixelHeight: number): number)? # How large the letters of a line this tall are
 ---@field shape (fun(self: wonderland.font.Face, text: string, pixelHeight: number): wonderland.font.Shaped?)?
 
 --- The ink of one glyph, as texter hands it over.
