@@ -860,3 +860,91 @@ test.it("a canvas of more shapes than the batch has room for is drawn whole", fu
 	checkFrame(harness, root, "crowded canvas")
 	test.equal(harness.luaUI.batch.quads, 3007)
 end)
+
+--- A walk of the frame a harness has laid out, by a ui and a context of its own.
+---@param harness DrawWalkHarness
+---@param ui wonderland.plugin.UI
+---@param root number
+---@return wonderland.plugin.Layout.Context
+local function walkedBy(harness, ui, root)
+	local ctx = { screen = harness.screen, root = root } --[[@as wonderland.plugin.Layout.Context]]
+
+	ui:walk(harness.window, ctx)
+
+	return ctx
+end
+
+test.it("canvases drawn again are drawn as a walk of the whole screen draws them", function()
+	-- How many shapes each canvas draws, which is what moves the quads after it.
+	local shapes = { 0, 3, 1 }
+	local rng = { state = 0xca17a5 }
+
+	---@param which number
+	local function canvasOf(which)
+		return div():style(sty():size(90, 40):bg("#222838")):canvas(function(canvas)
+			for at = 1, assert(shapes[which]) do
+				canvas:rect(at * 7 - 9, random(rng, 30), 5, 9, assert(COLORS[1 + at % #COLORS]), at % 3)
+			end
+			if shapes[which] == 4 then canvas:line(0, 0, 60, 30, 2, "blue") end
+		end)
+	end
+
+	for _, native in ipairs({ false, true }) do
+		local harness = newHarness()
+		local ui = native and harness.nativeUI or harness.luaUI
+		if ui == nil then return end
+		local again = newHarness()
+		local fresh = native and assert(again.nativeUI) or again.luaUI
+
+		harness.state.focusName, again.state.focusName = "search", "search"
+		element.beginFrame()
+
+		local search = field("search", "typed")
+		harness.state.fields.search, again.state.fields.search = search, search
+
+		-- One canvas before anything has named a picture, one that has a picture, a cut and a canvas of
+		-- its own under it, and one the pane it is in cuts.
+		local tree = div():style(sty():column():size(600, 380)):children(canvasOf(1), line("between", sty():w(90):h(14):fg("#ffffff")), canvasOf(2):children(div():style(sty():size(9, 9):image(20)), canvasOf(3)), div():style(sty():size(60, 20)):scroll(5):children(canvasOf(2)), search, line("after\nthem all", sty():w(90):h(30):fg("#ffffff")))
+		local root = harness.screen:fromElement(tree)
+
+		harness.screen:solve(harness.state.width, harness.state.height)
+		again.screen = harness.screen
+
+		local ctx = walkedBy(harness, ui, root)
+
+		for frame = 1, 40 do
+			for which = 1, #shapes do
+				if random(rng, 3) == 0 then shapes[which] = random(rng, 9) end
+			end
+
+			local seed = rng.state
+
+			test.equal(ui:redrawCanvases(harness.window, ctx), true, "the walk's frame is still there")
+			rng.state = seed
+			local whole = walkedBy(again, fresh, root)
+
+			checkBatch(ui.batch, fresh.batch, "frame " .. frame)
+			test.equal(ctx.caretBase, whole.caretBase, "and the caret is still the last quad")
+		end
+	end
+end)
+
+test.it("canvases are not drawn over a frame that is another one", function()
+	local harness = newHarness()
+	local ui, state = harness.luaUI, harness.state
+	state.canvasMode = 1
+
+	local ctx = walkedBy(harness, ui, buildFrame(harness))
+	test.equal(ui:redrawCanvases(harness.window, ctx), true)
+
+	state.width = state.width - 20
+	test.equal(ui:redrawCanvases(harness.window, ctx), false, "the frame is another size")
+	state.width = state.width + 20
+
+	local other = walkedBy(harness, ui, assert(ctx.root))
+	test.equal(ui:redrawCanvases(harness.window, ctx), false, "the batch holds another window's frame")
+	test.equal(ui:redrawCanvases(harness.window, other), true)
+
+	element.beginFrame()
+	test.equal(ui:redrawCanvases(harness.window, other), false, "the elements were let go of")
+end)
