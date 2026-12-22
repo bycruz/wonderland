@@ -739,7 +739,12 @@ local function randomBox(rng, depth)
 	if kind == 0 then
 		box:scroll(random(rng, 50))
 	elseif kind == 1 then
-		box:canvas(function(canvas) canvas:rect(-3, 2, canvas.width, 9, "#ff8800", 3) end)
+		box:canvas(function(canvas)
+			canvas:rect(-3, 2, canvas.width, 9, "#ff8800", 3)
+			canvas:rect(1.5, 0.25, 5, canvas.height + 4, { r = 0.2, g = 1, b = 0.4, a = 0.5 })
+			canvas:rect(0, 0, 0, 5, "white")
+			canvas:rect(4, 4, 30, 3, "red", 90):line(0, 0, 20, 9, 2, "blue"):rect(canvas.width, 1, 9, 9, "nothing")
+		end)
 	end
 
 	local children = {}
@@ -838,4 +843,20 @@ test.it("a plain colour is drawn in the run of the picture before it", function(
 	test.equal(batch.texture, 20, "what is written next joins the run that is left")
 	batch:truncate(0)
 	test.equal(batch.runCount, 1, "a batch always has the run its next plain colour is in")
+end)
+
+test.it("a canvas of more shapes than the batch has room for is drawn whole", function()
+	local harness = newHarness()
+
+	element.beginFrame()
+
+	local canvas = div():style(sty():size(500, 300)):canvas(function(canvas)
+		for at = 0, 2999 do canvas:rect(at % 600, at / 10, 2, 2, "#ff8800", at % 2) end
+	end)
+	local root = harness.screen:fromElement(div():style(sty():size(620, 390)):children(canvas,
+		line("after it", sty():w(90):h(14):fg("#ffffff"))))
+
+	harness.screen:solve(harness.state.width, harness.state.height)
+	checkFrame(harness, root, "crowded canvas")
+	test.equal(harness.luaUI.batch.quads, 3007)
 end)

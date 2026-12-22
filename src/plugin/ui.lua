@@ -1370,7 +1370,8 @@ end
 ---@param y number
 ---@param z number
 ---@param clip wonderland.plugin.UI.Clip
-local function canvasQuads(here, node, x, y, z, clip)
+---@param walk wl_walk? # The C walk that stopped at it
+local function canvasQuads(here, node, x, y, z, clip, walk)
 	local draw = handlers[here.oncanvas]
 
 	if draw ~= nil then
@@ -1386,6 +1387,12 @@ local function canvasQuads(here, node, x, y, z, clip)
 		local drawn = canvas:draw(walkBatch, clip, walkWidth, walkHeight, left, top, roomWidth, roomHeight,
 			convertZ(z), WHITE_TEXTURE)
 		drawn.boxX, drawn.boxY = x - left, y - top
+
+		if walk ~= nil then
+			walk.x, walk.y = left, top
+			drawn.store.walk = walk
+		end
+
 		drawn.boxWidth, drawn.boxHeight, drawn.boxRadius = node.width, node.height, node.radius
 
 		draw(drawn)
@@ -1833,7 +1840,7 @@ local function generateNativeQuads(self, screen, root, clip)
 			local node = screen:node(walk.node)
 
 			canvasQuads(assert(pointers[node.element]), node, walk.x, walk.y, walk.z,
-				readClip(drawClip, walk.clip))
+				readClip(drawClip, walk.clip), walk)
 		elseif stopped == WALK_FIELD then
 			generateNodeQuads(readClip(drawClip, walk.clip), walk.node, walk.x, walk.y, walk.z, nil)
 		elseif stopped == WALK_QUADS then

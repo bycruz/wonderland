@@ -32,6 +32,8 @@ ffi.cdef [[
 		void *stackX, void *stackY, void *stackZ, void *hitIndex, void *hitX, void *hitY,
 		void *hitZ, void *hitOrder, void *out, double x, double y);
 	int wl_native_walk(void *walk);
+	int wl_native_rect(uint32_t quads, uint32_t colour, void *walk, double x, double y, double width,
+		double height, double radius);
 	int wl_native_texts(uint32_t root, uint32_t elementCount, const void *styles, void *const *blocks,
 		void *stackElement, void *stackFrom, void *entryElement, void *entryFrom);
 	int wl_native_cuts(uint32_t root, uint32_t elementCount, uint32_t nodeCount, const void *nodes,
@@ -43,6 +45,7 @@ ffi.cdef [[
 ---@alias wonderland.Native.Build fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, records: ffi.ptr<unknown>, styles: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, runInfo: ffi.ptr<unknown>, runCount: number, rootElement: number, elementCount: number, buildElement: ffi.ptr<unknown>, buildParent: ffi.ptr<unknown>, buildSlot: ffi.ptr<unknown>, out: ffi.ptr<unknown>, runNodes: ffi.ptr<unknown>, runHandles: ffi.ptr<unknown>, capacity: number)
 ---@alias wonderland.Native.Mark fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, elementCount: number, markIndex: ffi.ptr<unknown>, markX: ffi.ptr<unknown>, markY: ffi.ptr<unknown>, markZ: ffi.ptr<unknown>, hitElement: ffi.ptr<unknown>, hitZ: ffi.ptr<unknown>, hitOrder: ffi.ptr<unknown>, hitStyles: ffi.ptr<unknown>, pointerHovered: ffi.ptr<unknown>, out: ffi.ptr<unknown>, index: number, x: number, y: number, parentX: number, parentY: number, pressed: number, capacity: number)
 ---@alias wonderland.Native.Hover fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, elementCount: number, stackIndex: ffi.ptr<unknown>, stackX: ffi.ptr<unknown>, stackY: ffi.ptr<unknown>, stackZ: ffi.ptr<unknown>, hitIndex: ffi.ptr<unknown>, hitX: ffi.ptr<unknown>, hitY: ffi.ptr<unknown>, hitZ: ffi.ptr<unknown>, hitOrder: ffi.ptr<unknown>, out: ffi.ptr<unknown>, root: number, x: number, y: number, capacity: number)
+---@alias wonderland.Native.Rect fun(quads: number, colour: number, walk: ffi.ptr<unknown>, x: number, y: number, width: number, height: number, radius: number): number
 ---@alias wonderland.Native.Texts fun(root: number, elementCount: number, styles: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, stackElement: ffi.ptr<unknown>, stackFrom: ffi.ptr<unknown>, entryElement: ffi.ptr<unknown>, entryFrom: ffi.ptr<unknown>): number
 ---@alias wonderland.Native.Cuts fun(root: number, elementCount: number, nodeCount: number, nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, stackIndex: ffi.ptr<unknown>, stackX: ffi.ptr<unknown>, stackRight: ffi.ptr<unknown>, cutNode: ffi.ptr<unknown>, cutWidth: ffi.ptr<unknown>, right: number): number
 
@@ -52,6 +55,7 @@ ffi.cdef [[
 ---@field mark wonderland.Native.Mark
 ---@field hover wonderland.Native.Hover
 ---@field walk fun(walk: ffi.ptr<unknown>): number
+---@field rect wonderland.Native.Rect
 ---@field texts wonderland.Native.Texts
 ---@field cuts wonderland.Native.Cuts
 
@@ -64,6 +68,7 @@ ffi.cdef [[
 ---@field mark wonderland.Native.Mark?
 ---@field hover wonderland.Native.Hover?
 ---@field walk (fun(walk: ffi.ptr<unknown>): number)?
+---@field rect wonderland.Native.Rect?
 ---@field texts wonderland.Native.Texts?
 ---@field cuts wonderland.Native.Cuts?
 ---@field verify fun(offsets: table<string, number>): boolean, string?
@@ -426,6 +431,7 @@ function native.bind(offsets)
 		mark = runMark,
 		hover = runHover,
 		walk = lib.wl_native_walk,
+		rect = lib.wl_native_rect,
 		texts = lib.wl_native_texts,
 		cuts = lib.wl_native_cuts,
 	}
@@ -451,6 +457,7 @@ if okLoad then
 			native.mark = api.mark
 			native.hover = api.hover
 			native.walk = api.walk
+			native.rect = api.rect
 			native.texts = api.texts
 			native.cuts = api.cuts
 		else

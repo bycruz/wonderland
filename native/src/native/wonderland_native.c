@@ -1856,6 +1856,44 @@ static void wl_bar_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node 
 	wl_clipped_quad(walk, clip, &q);
 }
 
+// Canvas:rect in canvas.lua, for a canvas the walk stopped at: a rectangle in the room at the walk's
+// x and y, cut by its clip. It is a plain colour, so it is in whatever run is open. Answers how many
+// quads were written past the `quads` there are, which the caller has kept room for one more than.
+EXPORT int wl_native_rect(uint32_t quads, uint32_t colour, wl_walk *walk, double x, double y,
+	double width, double height, double radius)
+{
+	if (width <= 0 || height <= 0 || quads >= walk->capacity) return 0;
+
+	const wl_walk_clip *clip = &walk->clip;
+	double halfWidth = walk->width * 0.5, halfHeight = walk->height * 0.5;
+	double left = walk->x + x, top = walk->y + y;
+	double right = left + width, bottom = top + height;
+
+	if (right <= clip->left || left >= clip->right || bottom <= clip->top || top >= clip->bottom) return 0;
+
+	double box[4] = { left / halfWidth - 1.0, 1.0 - top / halfHeight, right / halfWidth - 1.0,
+		1.0 - bottom / halfHeight };
+	double drawn[4] = { wl_max(left, clip->left) / halfWidth - 1.0,
+		1.0 - wl_max(top, clip->top) / halfHeight,
+		wl_min(right, clip->right) / halfWidth - 1.0,
+		1.0 - wl_min(bottom, clip->bottom) / halfHeight };
+	double none[4] = { 0, 0, 0, 0 };
+	wl_quad q = { 0 };
+
+	q.z = wl_depth(walk->z);
+	q.colour = colour;
+	q.uv1 = WL_UV_WHOLE;
+	walk->quads = quads;
+
+	if (radius > 0) {
+		wl_put_cut(walk, &q, drawn, box, none, radius, 1);
+	} else {
+		wl_put_box(walk, &q, drawn[0], drawn[1], drawn[2], drawn[3]);
+	}
+
+	return 1;
+}
+
 // Whether the batch has room for `quads` more, asked before a node draws any of them so that a
 // walk that stopped for room starts the node again from nothing.
 static int wl_walk_room(wl_walk *walk, uint32_t quads)

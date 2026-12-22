@@ -19,6 +19,11 @@
 -- allocates and what a caller keeps is its own state: this frame's spectrum is the app's, and so is
 -- the history of the last ones.
 local Quads = require("wonderland.util.quad_batch")
+local library = require("wonderland.layout").library
+
+-- What a rectangle is written with where the screen is drawn by the C walk: a meter or a waveform is
+-- a few hundred of them a frame.
+local nativeRect = library ~= nil and library.rect or nil
 
 --- The colours a canvas knows by name. What a caller writes as a hex string is anything at all.
 ---@type table<string, number[]>
@@ -346,6 +351,7 @@ Canvas.__index = Canvas
 ---@field top number
 ---@field z number
 ---@field white number
+---@field walk wl_walk? # The C walk that stopped at the canvas, which writes its rectangles
 ---@field moved number[] # The corners of the shape being drawn, moved into the frame's own coordinates
 
 --- The canvas a screen draws with, made once and written into again for every draw: a canvas made
@@ -376,6 +382,7 @@ function Canvas:draw(batch, clip, windowWidth, windowHeight, left, top, width, h
 	-- coordinates, and half of a size does not change between one shape of a frame and the next.
 	store.halfWidth, store.halfHeight = windowWidth * 0.5, windowHeight * 0.5
 	store.left, store.top, store.z, store.white = left, top, z, white
+	store.walk = nil
 
 	self.width, self.height = width, height
 
@@ -401,6 +408,22 @@ function Canvas:rect(x, y, width, height, colour, radius)
 	end
 
 	local store = self.store
+	local walk = store.walk
+
+	if walk ~= nil and nativeRect ~= nil then
+		local batch = store.batch
+		local quads = batch.quads
+
+		if quads >= batch.capacity then
+			batch:reserve(quads + 1)
+			walk.instances, walk.capacity = batch.instances, batch.capacity
+		end
+
+		batch.quads = quads + nativeRect(quads, colourOf(colour), walk, x, y, width, height, radius or 0)
+
+		return self
+	end
+
 	local left, top = store.left + x, store.top + y
 	local right, bottom = left + width, top + height
 	local clip = store.clip
