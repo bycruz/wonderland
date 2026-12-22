@@ -269,6 +269,20 @@ test.it("reads a byte that starts nothing as the character that says so", functi
 	test.equal(truncated, 0xFFFD, "a sequence the string ends in the middle of is not text either")
 end)
 
+-- LuaJIT writes a nought into every byte of a buffer it makes, so a sheet of its own would be a quarter
+-- of a megabyte of memory in use before a glyph is packed.
+test.it("makes a sheet's pixels outside the Lua heap", function()
+	collectgarbage()
+	collectgarbage("stop")
+	local before = collectgarbage("count")
+	local sheet = Sheets.new():make(false, 10)
+	local grown = collectgarbage("count") - before
+	collectgarbage("restart")
+
+	test.truthy(grown * 1024 < sheet.width * sheet.height / 4, grown .. " KiB")
+	test.equal(sheet.pixels[sheet.width * sheet.height - 1], 0, "and they start as nothing")
+end)
+
 test.it("packs a glyph the first time it is asked for", function()
 	local atlas = Atlas.new(aFaceOf({ 0x41 }, 8), 16)
 
