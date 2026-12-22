@@ -515,6 +515,35 @@ test.it("finds a script by the name of the family it is in, where no known famil
 	removeDir(dir)
 end)
 
+-- What fontconfig reads to answer is half a megabyte, kept for as long as nothing says it is done with.
+test.it("lets fontconfig go once a family's fallbacks are known", function()
+	local fontconfig = require("wonderland.font.fontconfig")
+	local path = fontconfig.match("sans-serif")
+
+	-- A machine without fontconfig has nothing to let go of.
+	if path == nil then return end
+
+	Registry.new():fallbacks("sans-serif")
+	test.equal(fontconfig.release(), false, "nothing of it is left")
+
+	-- What the C heap holds, where it is glibc's and new enough to say.
+	local ffi = require("ffi")
+	local counts = pcall(ffi.cdef, [[
+		typedef struct { size_t before[7], used, after[2]; } wl_test_heap;
+		wl_test_heap wl_test_mallinfo(void) __asm__("mallinfo2");
+	]]) and pcall(function() return ffi.C.wl_test_mallinfo end)
+	local before = counts and tonumber(ffi.C.wl_test_mallinfo().used) or 0
+
+	test.equal(fontconfig.match("sans-serif"), path, "and a name asked for later is answered as before")
+	fontconfig.match("monospace")
+	local held = counts and tonumber(ffi.C.wl_test_mallinfo().used) or 0
+	test.equal(fontconfig.release(), true)
+	if counts then
+		local left = tonumber(ffi.C.wl_test_mallinfo().used) - before
+		test.truthy(left < (held - before) / 2, left .. " of " .. held - before .. " bytes are still held")
+	end
+end)
+
 test.it("keeps a path out of the fallbacks twice asked for", function()
 	local dir = fontsDir({ { name = "DejaVuSans.ttf", data = buildFont({ family = "DejaVu Sans" }) } })
 	local registry = Registry.new({ dirs = { dir } })

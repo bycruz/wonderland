@@ -454,6 +454,9 @@ function Registry:fallbacks(family, weight)
 
 	keepFallback(paths, seen, self:default())
 
+	-- Every name an app's text comes to has been asked for by now, and what each came to is kept here.
+	if self.isPlatform then fontconfig.release() end
+
 	return paths, seen
 end
 

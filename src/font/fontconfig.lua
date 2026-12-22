@@ -27,6 +27,7 @@ ffi.cdef [[
 	int FcPatternGetString(wl_fc_pattern *pattern, const char *object, int index, unsigned char **value);
 	int FcPatternGetInteger(wl_fc_pattern *pattern, const char *object, int index, int *value);
 	void FcPatternDestroy(wl_fc_pattern *pattern);
+	void FcFini(void);
 ]]
 
 -- The name a linker resolves for a build and the name a runtime package installs are not the same
@@ -45,6 +46,9 @@ for _, name in ipairs(FONTCONFIG) do
 	end
 end
 
+-- Whether fontconfig has read its configuration since it was last let go.
+local started = false
+
 --- What fontconfig says a name is: the family pattern the name makes, and the font the machine's own
 --- configuration matches it to. Which font "sans-serif" is is what a desktop was set to, and no list
 --- of family names can know that.
@@ -55,7 +59,14 @@ end
 ---@return string? path
 ---@return number? index
 function fontconfig.match(name)
-	if library == nil or library.FcInit() == 0 then return nil, nil end
+	if library == nil then return nil, nil end
+
+	-- Asked for once: fontconfig counts how many times it was started, and is only let go when it has been
+	-- told to stop as many.
+	if not started then
+		if library.FcInit() == 0 then return nil, nil end
+		started = true
+	end
 
 	local ok, path, index = pcall(function()
 		local pattern = library.FcNameParse(name)
@@ -89,6 +100,19 @@ function fontconfig.match(name)
 	if not ok then return nil, nil end
 
 	return path, index
+end
+
+--- Lets go of what fontconfig read to answer: its configuration and a list of every font there is, half a
+--- megabyte that nothing asks again once an app knows its fonts. A name asked for after this reads them
+--- again, which takes it a few milliseconds.
+---@return boolean released # False where there was nothing to let go of
+function fontconfig.release()
+	if library == nil or not started then return false end
+
+	started = false
+	library.FcFini()
+
+	return true
 end
 
 return fontconfig
