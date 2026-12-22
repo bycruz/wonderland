@@ -319,6 +319,11 @@ local NAMED = {
 ---@type table<string, wonderland.Color>
 local PARSED = {}
 
+-- How many of them are kept. An app has a few hundred colours, and one whose colours follow a picture or
+-- a sound has a few hundred more for each, which are not worth remembering for as long as it is open.
+local MOST_PARSED = 4096
+local parsedCount = 0
+
 --- One channel of `#rrggbb`, as a fraction of one.
 ---@param hex string
 ---@param at number
@@ -350,7 +355,8 @@ local function toColor(value)
 
 	parsed = { r = channel(hex, 1), g = channel(hex, 3), b = channel(hex, 5),
 		a = #hex == 8 and channel(hex, 7) or 1.0 }
-	PARSED[value] = parsed
+	if parsedCount >= MOST_PARSED then PARSED, parsedCount = {}, 0 end
+	PARSED[value], parsedCount = parsed, parsedCount + 1
 
 	return parsed
 end
