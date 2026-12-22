@@ -2539,7 +2539,7 @@ function UI:event(event, _handler)
 			local ctx = self.layoutPlugin.contexts[event.window]
 
 			if ctx ~= nil then
-				if ctx.hoverChanged or ctx.barDrag ~= nil or ctx.dragging ~= nil or ctx.selecting
+				if ctx.hoverChanged or ctx.barDrag ~= nil or ctx.dragging ~= nil or ctx.padDrag ~= nil or ctx.selecting
 				or (ctx.pointer ~= nil and ctx.pointer.pressed) then
 					local requestRedraw = self.requestRedraw --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)]]
 					if event.window ~= nil then requestRedraw(self, event.window) end

@@ -31,6 +31,7 @@ local messages = wonderlandElement.messages
 local TEXT_INPUT = wonderlandElement.TEXT_INPUT
 local MULTILINE = wonderlandElement.MULTILINE
 local SLIDE = wonderlandElement.SLIDE
+local DRAGS = wonderlandElement.DRAGS
 local RESIZE = wonderlandElement.RESIZE
 local BLOCKS = wonderlandElement.BLOCKS
 local EDGE_RIGHT, EDGE_LEFT, EDGE_TOP, EDGE_BOTTOM = wonderlandElement.EDGE_RIGHT, wonderlandElement.EDGE_LEFT,
@@ -493,6 +494,7 @@ end
 ---@field caretClick wonderland.plugin.Layout.Point? # Where a field was clicked, until the ui has placed the caret from it
 ---@field selectFrom wonderland.plugin.Layout.Point? # Where a selection was started, until the ui has placed its other end
 ---@field selecting boolean? # Whether the pointer is down in a field, which is what a drag selects with
+---@field padDrag wonderland.plugin.Layout.PadDrag? # A box being dragged both ways
 ---@field selectMoved boolean? # Whether the pointer held in a field has gone further than a click drifts
 ---@field lastPressField string? # The field the last press was in, by name
 ---@field selectWord boolean? # A double press in a field, waiting for the ui to place the caret at its point
@@ -1095,7 +1097,7 @@ end
 
 ---@param e wonderland.Element
 local function hasMouseDownOrClick(e)
-	return bit.band(e.flags, TEXT_INPUT) ~= 0 or bit.band(e.flags, SLIDE) ~= 0
+	return bit.band(e.flags, TEXT_INPUT) ~= 0 or bit.band(e.flags, bit.bor(SLIDE, DRAGS)) ~= 0
 	or e.onmousedown ~= 0 or e.onclick ~= 0 or e.ondblclick ~= 0 or e.onpress ~= 0
 end
 
@@ -1111,7 +1113,7 @@ local TOUCH_HOLD = 0.35
 --- a long press on one is still its menu.
 ---@param e wonderland.Element
 local function hasTouchDrag(e)
-	return e.onmousedown ~= 0 and e.onmousemove ~= 0
+	return bit.band(e.flags, DRAGS) ~= 0 or (e.onmousedown ~= 0 and e.onmousemove ~= 0)
 end
 
 --- Whether a point is on the edge of a box that resizes: within the grab of that edge, inside the
@@ -1483,6 +1485,28 @@ local function report(drag, x, y)
 
 	drag.value = value
 	return drag.change(value)
+end
+
+---@class wonderland.plugin.Layout.PadDrag
+---@field change fun(x: number, y: number, width: number, height: number): unknown
+---@field x number # Where the box it was pressed in is, absolute, and how big it is
+---@field y number
+---@field width number
+---@field height number
+---@field atX number? # The place in it that was reported last
+---@field atY number?
+
+--- What a drag both ways says: the nearest point of the box to the pointer, when it is another one.
+---@param pad wonderland.plugin.Layout.PadDrag
+---@param x number
+---@param y number
+local function reportPad(pad, x, y)
+	local atX = math.min(math.max(x - pad.x, 0), pad.width)
+	local atY = math.min(math.max(y - pad.y, 0), pad.height)
+	if atX == pad.atX and atY == pad.atY then return nil end
+
+	pad.atX, pad.atY = atX, atY
+	return pad.change(atX, atY, pad.width, pad.height)
 end
 
 --- The edge a press took hold of, as the drag that goes with it: how big the box is, where the
@@ -2413,7 +2437,8 @@ function Layout:event(event)
 			local hit = findTopmostAt(assert(ctx.screen), assert(ctx.root), event.x, event.y, hasTouchDrag)
 
 			if hit ~= nil then
-				capture(window, TOUCH_HOLD, event.id)
+				-- A box dragged both ways has the finger from the start: up and down is its own.
+				capture(window, bit.band(hit.element.flags, DRAGS) ~= 0 and 0 or TOUCH_HOLD, event.id)
 			end
 		end
 	elseif event.name == "mouseLeave" then
@@ -2454,6 +2479,10 @@ function Layout:event(event)
 			local to = math.min(math.max(at, 0), 1) * drag.max
 
 			return scrollMessage(drag.change, nil, to)
+		end
+
+		if ctx.padDrag then
+			return reportPad(ctx.padDrag, event.x, event.y)
 		end
 
 		if ctx.dragging then
@@ -2527,7 +2556,7 @@ function Layout:event(event)
 				if bit.band(flags, TEXT_INPUT) ~= 0 then
 					anyTextInput = true
 				end
-				if bit.band(flags, TEXT_INPUT) ~= 0 or bit.band(flags, SLIDE) ~= 0
+				if bit.band(flags, TEXT_INPUT) ~= 0 or bit.band(flags, bit.bor(SLIDE, DRAGS)) ~= 0
 				or element.onmousedown ~= 0 or element.onclick ~= 0 then
 					anyWithMouseDown = true
 				end
@@ -2738,6 +2767,18 @@ function Layout:event(event)
 				return report(drag, event.x, event.y)
 			end
 
+			if bit.band(info.element.flags, DRAGS) ~= 0 then
+				local pad = {
+					change = assert(handlers[info.element.onchange]),
+					x = info.absX,
+					y = info.absY,
+					width = info.node.width,
+					height = info.node.height
+				}
+				ctx.padDrag = pad
+				return reportPad(pad, event.x, event.y)
+			end
+
 			local pressed = handlers[info.element.onmousedown]
 
 			if pressed then
@@ -2881,6 +2922,13 @@ function Layout:event(event)
 			end
 
 			return nil
+		end
+
+		if ctx.padDrag then
+			local pad = ctx.padDrag
+			ctx.padDrag = nil
+
+			return reportPad(pad, event.x, event.y)
 		end
 
 		local drag = ctx.dragging

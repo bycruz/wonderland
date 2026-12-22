@@ -841,3 +841,34 @@ test.skipIf(not canRender)("a text field asks for the typing cursor, even when i
 
 	screen:close()
 end)
+
+test.skipIf(not canRender)("drags a box both ways, held to it wherever the pointer goes", function()
+	local screen = aScreen(function()
+		return div():style(sty():fill():column()):children({
+			div():style(sty():w(100):h(50)):onDrag(function(x, y, width, height)
+				return { type = "aim", x = x / width, y = y / height }
+			end)
+		})
+	end)
+	local claimed
+	screen.window.captureTouch = function(_, hold)
+		claimed = hold
+		return true
+	end
+	send(screen, { window = screen.window, name = "touchStart", id = 1, x = 20, y = 20, pressure = 1 })
+	test.equal(claimed, 0, "a finger moving up or down in it is not scrolling")
+
+	local window = screen.window
+	local said = assert(send(screen, { window = window, name = "mousePress", x = 25, y = 25, button = 1 }))
+	test.equal(said.x, 0.25)
+	test.equal(said.y, 0.5)
+	said = assert(send(screen, { window = window, name = "mouseMove", x = 190, y = -40 }))
+	test.equal(said.x, 1, "past its edge is its edge")
+	test.equal(said.y, 0)
+	test.falsy(send(screen, { window = window, name = "mouseMove", x = 195, y = -60 }), "and the same place again is not said twice")
+	said = assert(send(screen, { window = window, name = "mouseRelease", x = 50, y = 25, button = 1 }))
+	test.equal(said.x, 0.5, "where it was let go of is where it stays")
+	test.falsy(send(screen, { window = window, name = "mouseMove", x = 10, y = 10 }), "and then it is over")
+
+	screen:close()
+end)

@@ -102,6 +102,10 @@ element.CLIPS = 1024
 --- transparent layer with this on it still covers everything beneath it.
 element.BLOCKS = 2048
 
+--- A box that is dragged in both ways at once: a press in it and every move until the button is let
+--- go of say where in it the pointer is, as a slider does along one.
+element.DRAGS = 4096
+
 --- The edges a box can be resized by, which is the name an app uses said as the number the
 --- element keeps: which way the pointer moves is which way the box grows, so dragging the left
 --- edge to the left and the right edge to the right both make it wider.
@@ -177,6 +181,7 @@ element.EDGE_BOTTOM = 3
 ---@field onClick fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
 ---@field onPress fun(self: wonderland.Element<T>, cons: wonderland.PressHandler): wonderland.Element<T>
 ---@field onPressEnd fun(self: wonderland.Element<T>, cons: fun()): wonderland.Element<T>
+---@field onDrag fun(self: wonderland.Element<T>, cons: fun(x: number, y: number, elementWidth: number, elementHeight: number): T?): wonderland.Element<T>
 ---@field onMouseDown fun(self: wonderland.Element<T>, cons: fun(x: number, y: number, elementWidth: number, elementHeight: number, modifiers: winit.KeyModifiers?): T?): wonderland.Element<T>
 ---@field onMouseUp fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
 ---@field onDoubleClick fun(self: wonderland.Element<T>, message: T): wonderland.Element<T>
@@ -1032,6 +1037,25 @@ function methods:slider(opts)
 	self.sliderValue = opts.value
 	self.min, self.max = opts.min or 0, opts.max or 1
 	self.onchange = pushCallback(opts.onchange)
+
+	return self
+end
+
+--- A box dragged in both ways at once: a colour's square, a map, a pad. It is told where the pointer
+--- is from the press until the button is let go of, wherever the pointer goes meanwhile: outside the
+--- box it is told the nearest point of it. A finger dragging in it is not scrolling what it is in.
+---
+---   div():style(pad):onDrag(function(x, y, width, height)
+---     return { type = "aim", x = x / width, y = y / height }
+---   end)
+---@generic T
+---@param cons fun(x: number, y: number, elementWidth: number, elementHeight: number): T?
+---@return wonderland.Element<T>
+---@param self wonderland.Element<T>
+function methods:onDrag(cons)
+	check(self)
+	self.flags = bit.bor(self.flags, element.DRAGS)
+	self.onchange = pushCallback(cons)
 
 	return self
 end
