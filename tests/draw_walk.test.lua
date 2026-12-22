@@ -948,3 +948,50 @@ test.it("canvases are not drawn over a frame that is another one", function()
 	element.beginFrame()
 	test.equal(ui:redrawCanvases(harness.window, other), false, "the elements were let go of")
 end)
+
+test.it("rectangles after a shape that made the batch grow are drawn", function()
+	-- A line is written by Lua, which makes the room itself, and the rectangles after it by C: how
+	-- many lines there are goes past each size the batch grows from, in a walk and in a frame drawn
+	-- again.
+	local lines = 0
+
+	---@param canvas wonderland.Canvas
+	local function shapes(canvas)
+		canvas:rect(0, 0, 9, 9, "#ff8800")
+		for at = 1, lines do canvas:line(0, at % 90, 40, at % 80 + 3, 2, "blue") end
+		for at = 1, 6 do canvas:rect(at * 9, 20, 5, 5, "#00ff00", at % 2) end
+	end
+
+	local harness, again = newHarness(), newHarness()
+	local ui = harness.nativeUI
+
+	if ui == nil then
+		return
+	end
+
+	element.beginFrame()
+
+	local canvas = div():style(sty():size(200, 90))
+	local root = harness.screen:fromElement(div():style(sty():column():size(300, 300)):children(
+		canvas:canvas(shapes), div():style(sty():size(200, 90)):canvas(shapes)))
+
+	harness.screen:solve(harness.state.width, harness.state.height)
+
+	local ctx = walkedBy(harness, ui, root)
+
+	for _, count in ipairs({ 0, 125, 260, 700, 3000, 20 }) do
+		lines = count
+
+		local whole = { screen = harness.screen, root = root } --[[@as wonderland.plugin.Layout.Context]]
+
+		again.luaUI:walk(harness.window, whole)
+		test.equal(ui:redrawCanvases(harness.window, ctx), true)
+		checkBatch(ui.batch, again.luaUI.batch, count .. " lines drawn again")
+
+		-- A batch of its own for the C walk each time, so that it is one that has to grow.
+		local fresh = assert(newHarness().nativeUI)
+
+		fresh:walk(harness.window, whole)
+		checkBatch(fresh.batch, again.luaUI.batch, count .. " lines walked")
+	end
+end)
