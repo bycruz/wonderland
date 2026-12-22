@@ -977,25 +977,23 @@ function style.familyAt(handle)
 end
 
 local SIZE = assert(ffi.sizeof("wl_style"))
-local scratchBytes = ffi.cast("const uint8_t *", scratch)
+local WORDS = SIZE / 4
+local scratchWords = ffi.cast("const uint32_t *", scratch)
 
---- A hash of the bytes of one style, so interning costs one pass over it and no allocation: a
---- Lua string key would be one more thing to throw away every repaint. It is written as
---- shifts and adds because a 32 bit multiply is not exact in a double.
----@param bytes ffi.ptr<ffi.uint8_t> # One style
-local function hashBytes(bytes)
+--- A hash of the style being built, so interning costs one pass over it and no allocation: a Lua
+--- string key would be one more thing to throw away every repaint. It goes a word at a time rather
+--- than a byte, since a style is a couple of hundred bytes and every style written out in a view is hashed. It is
+--- written as shifts and adds because a 32 bit multiply is not exact in a double.
+---@return number
+local function hashScratch()
 	local hash = 2166136261
 
-	for index = 0, SIZE - 1 do
-		hash = tonumber(bit.bxor(hash, tonumber(bytes[index]) or 0)) or hash
-		hash = tonumber(bit.tobit(bit.lshift(tonumber(hash) or 0, 5) - hash)) or hash
+	for index = 0, WORDS - 1 do
+		hash = bit.bxor(hash, scratchWords[index])
+		hash = bit.tobit(bit.lshift(hash, 5) - hash)
 	end
 
-	return tonumber(hash) or 0
-end
-
-local function hashScratch()
-	return hashBytes(scratchBytes)
+	return hash
 end
 
 ---@param value ScaleUnitInput

@@ -258,6 +258,7 @@ local BLOCK = 512 -- a power of two: the index picks its block with shifts
 local SHIFT, MASK = 9, BLOCK - 1
 
 -- Asserted because `ffi.sizeof` is a number the language server calls possibly-nothing.
+local ELEMENT = ffi.typeof("wl_element") --[[@as unknown]]
 local SIZE = assert(ffi.sizeof("wl_element"))
 
 local blocks = {}
@@ -502,7 +503,7 @@ local function intoElement(value)
 	-- of every element of every repaint, and a message that is only needed when the call
 	-- fails is a message that is not built when it does not. What it is is checked by
 	-- reading it: `wl_element` has the fields and nothing else does.
-	if kind ~= "cdata" or not ffi.istype("wl_element", value) then
+	if kind ~= "cdata" or not ffi.istype(ELEMENT, value) then
 		error("Cannot convert value to Element: " .. tostring(value), 2)
 	end
 
