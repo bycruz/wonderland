@@ -10,12 +10,9 @@ local time = require("wonderland.time")
 -- are: wonderland works without the package or with one whose struct layout does not
 -- agree with its cdef, and falls back to the Lua walk. WL_NATIVE forces or refuses it,
 -- the same as the layout dispatch.
-local okNative, nativeModule = pcall(require, "wonderland-native")
----@type (fun(nodes: ffi.ptr<wonderland.Node>, childIndices: ffi.ptr<ffi.uint32_t>, blocks: ffi.ptr<unknown>, elementCount: number, stackIndex: ffi.ptr<ffi.uint32_t>, stackX: ffi.ptr<ffi.double>, stackY: ffi.ptr<ffi.double>, stackZ: ffi.ptr<ffi.int32_t>, hitIndex: ffi.ptr<ffi.uint32_t>, hitX: ffi.ptr<ffi.double>, hitY: ffi.ptr<ffi.double>, hitZ: ffi.ptr<ffi.int32_t>, hitOrder: ffi.ptr<ffi.uint32_t>, out: ffi.ptr<ffi.double>, root: number, x: number, y: number, capacity: number))?
-local nativeHover = nil
-if okNative and type(nativeModule) == "table" and type(nativeModule.hover) == "function" then
-	nativeHover = nativeModule.hover
-end
+local library = UILayout.library
+local nativeHover = library ~= nil and library.hover or nil
+local nativeCuts = library ~= nil and library.cuts or nil
 
 local NATIVE_ENV = os.getenv("WL_NATIVE")
 local FORCE_NATIVE = NATIVE_ENV == "1"
@@ -852,12 +849,14 @@ end
 --- node cuts is its own line, so the walk can visit a node before its children and keep their
 --- answers added up, rather than needing each answer to come back through a call.
 
---- The stack a cut walk is worked on, one slot a node. It is kept because every repaint cuts a
---- screen, and an array made for one is garbage the next frame has to collect.
+--- The stack a cut walk is worked on, one slot a node, and the lines it found with the room each
+--- has. They are kept because every repaint cuts a screen, and an array made for one is garbage the
+--- next frame has to collect.
 local cutStackIndex = ffi.new("uint32_t[?]", 256)
 local cutStackX = ffi.new("double[?]", 256)
-local cutStackY = ffi.new("double[?]", 256)
 local cutStackRight = ffi.new("double[?]", 256)
+local cutNode = ffi.new("uint32_t[?]", 256)
+local cutWidth = ffi.new("double[?]", 256)
 local cutStackCapacity = 256
 local CUT_ELLIPSIS = style.PRESENT.ellipsis
 local CUT_WIDTH = style.PRESENT.width
@@ -875,110 +874,37 @@ local CUT_STYLE_BITS = bit.bor(CUT_ELLIPSIS, CUT_WIDTH)
 ---@field mask number
 ---@field run wonderland.font.Run
 
+--- The lines of a screen that asked to be cut, each with the room it has, left in `cutNode` and
+--- `cutWidth`.
 ---@param screen wonderland.Layout.Screen
----@param index number
----@param parentX number
----@param parentY number
----@param right number # Where the room this node may use ends, absolute
----@param fontManager FontManager
----@param cache table<number, wonderland.plugin.Layout.Cut>? # The screen's last cuts, nil to measure every line
-local function cutInto(screen, index, parentX, parentY, right, fontManager, cache)
-	-- One slot a node, and a node can push all of its children at once, which is no more than the
-	-- nodes a screen has. The arrays are kept because a repaint cuts every frame.
-	local needed = screen.count + 1
+---@param root number
+---@param right number # Where the room the screen has ends
+---@return number cuts
+local function collectCutsLua(screen, root, right)
+	local stackIndex, stackX, stackRight = cutStackIndex, cutStackX, cutStackRight
+	local refs, childIndices = screen.refs, screen.childIndices
+	local top, cuts = 1, 0
 
-	if needed > cutStackCapacity then
-		local capacity = cutStackCapacity
-
-		while capacity < needed do
-			capacity = capacity * 2
-		end
-
-		cutStackIndex = ffi.new("uint32_t[?]", capacity)
-		cutStackX = ffi.new("double[?]", capacity)
-		cutStackY = ffi.new("double[?]", capacity)
-		cutStackRight = ffi.new("double[?]", capacity)
-		cutStackCapacity = capacity
-	end
-
-	local stackIndex, stackX = cutStackIndex, cutStackX
-	local stackY, stackRight = cutStackY, cutStackRight
-
-	local top = 1
-	stackIndex[1] = index
-	stackX[1] = parentX
-	stackY[1] = parentY
-	stackRight[1] = right
-
-	local moved = false
-	local refs = screen.refs
-	local childIndices = screen.childIndices
-	local screenRuns = screen.runs
+	stackIndex[0], stackX[0], stackRight[0] = root, 0, right
 
 	while top > 0 do
-		local at = stackIndex[top]
-		local givenX, givenY, room = stackX[top], stackY[top], stackRight[top]
 		top = top - 1
 
+		local at, room = stackIndex[top], stackRight[top]
 		local node = refs[at]
 		if node == nil then error("no node was built at that index") end
-		local x, y = givenX + node.x, givenY + node.y
-		local styleFlags = node.styleFlags
-		local nodeRun = node.run
-		local nodeWidth = node.width
-		local paddingRight = node.paddingRight
+		local x = stackX[top] + node.x
+		local nodeWidth, paddingRight = node.width, node.paddingRight
 
-		if nodeRun ~= 0 and bit.band(styleFlags, CUT_ELLIPSIS) ~= 0 then
+		if node.run ~= 0 and bit.band(node.styleFlags, CUT_ELLIPSIS) ~= 0 then
 			local element = pointers[node.element]
 			if element == nil then error("the element of a text node is missing") end
-			local font = element.fontId ~= 0 and fontManager:get(element.fontId) or nil
-			local text = element.text ~= 0 and strings[element.text] or nil
 			local width = math.min(nodeWidth, room - x) - node.paddingLeft - paddingRight
 				- node.borderLeft - node.borderRight
 
-			if font ~= nil and text ~= nil and width > 0 then
-				local run
-				local mask = bit.band(styleFlags, CUT_STYLE_BITS)
-				local runId = node.runId
-				---@type wonderland.plugin.Layout.Cut?
-				local cut = cache ~= nil and cache[at] or nil
-
-				if cut ~= nil and cut.runId == runId and cut.width == width
-					and cut.font == font and cut.mask == mask then
-					font.used = true
-					run = cut.run
-				else
-					run = font:getRun(text, width)
-
-					if cache ~= nil then
-						if cut == nil then
-							cut = {}
-							cache[at] = cut
-						end
-
-						cut.runId, cut.width, cut.font, cut.mask, cut.run =
-							runId, width, font, mask, run
-					end
-				end
-
-				if run ~= screenRuns[nodeRun] then
-					screenRuns[nodeRun] = run
-					screen.runViews[nodeRun - 1] = run.view
-					node.runId = run.id
-
-					-- A line that was cut is as wide as it was cut to, so that what comes after it
-					-- is placed against what is drawn rather than against what would not fit: the
-					-- row is solved again, and the duration beside a title moves to the title's new
-					-- end. A box whose width the style fixed is the size it was, so its cut line
-					-- changes nothing the solve reads.
-					if bit.band(styleFlags, CUT_WIDTH) == 0 then
-						if node.widthUnit ~= CUT_ABS or node.wantWidth ~= run.width then
-							moved = true
-						end
-
-						node.widthUnit, node.wantWidth = CUT_ABS, run.width
-					end
-				end
+			if element.fontId ~= 0 and element.text ~= 0 and width > 0 then
+				cutNode[cuts], cutWidth[cuts] = at, width
+				cuts = cuts + 1
 			end
 		end
 
@@ -986,11 +912,9 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager, cach
 		-- next child was given, which is where this one stops being drawn over.
 		local contentRight = x + nodeWidth - paddingRight
 		local isRow = node.direction == 0
-		local count = node.childCount
-		local first = node.firstChild
+		local count, first = node.childCount, node.firstChild
 
 		for childAt = count - 1, 0, -1 do
-			local child = childIndices[first + childAt - 1]
 			local limit = contentRight
 
 			if isRow and childAt < count - 1 then
@@ -999,11 +923,115 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager, cach
 				limit = math.min(contentRight, x + nextNode.x)
 			end
 
-			top = top + 1
-			stackIndex[top] = child
+			stackIndex[top] = childIndices[first + childAt - 1]
 			stackX[top] = x
-			stackY[top] = y
 			stackRight[top] = math.min(room, limit)
+			top = top + 1
+		end
+	end
+
+	return cuts
+end
+
+--- The same walk, in C or in Lua, and the arrays it leaves what it found in.
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param right number
+---@param native boolean
+---@return number cuts
+---@return ffi.ptr<ffi.uint32_t> nodes
+---@return ffi.ptr<ffi.double> widths
+function Layout.collectCuts(screen, root, right, native)
+	-- One slot a node, since a node can push all of its children at once.
+	local needed = screen.count + 1
+
+	if needed > cutStackCapacity then
+		while cutStackCapacity < needed do
+			cutStackCapacity = cutStackCapacity * 2
+		end
+
+		cutStackIndex = ffi.new("uint32_t[?]", cutStackCapacity)
+		cutStackX = ffi.new("double[?]", cutStackCapacity)
+		cutStackRight = ffi.new("double[?]", cutStackCapacity)
+		cutNode = ffi.new("uint32_t[?]", cutStackCapacity)
+		cutWidth = ffi.new("double[?]", cutStackCapacity)
+	end
+
+	if not native then
+		return collectCutsLua(screen, root, right), cutNode, cutWidth
+	end
+
+	local cuts = assert(nativeCuts)(root, wonderlandElement.count(), screen.count, screen.nodes,
+		screen.childIndices, wonderlandElement.blockPtrs, cutStackIndex, cutStackX, cutStackRight, cutNode,
+		cutWidth, right)
+
+	if cuts < 0 then error("a node in the cut walk is missing") end
+
+	return cuts, cutNode, cutWidth
+end
+
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param right number # Where the room the screen has ends
+---@param fontManager FontManager
+---@param cache table<number, wonderland.plugin.Layout.Cut>? # The screen's last cuts, nil to measure every line
+---@return boolean moved
+local function cutInto(screen, root, right, fontManager, cache)
+	local cuts, nodes, widths = Layout.collectCuts(screen, root, right, nativeCuts ~= nil and not DISABLE_NATIVE)
+	local refs, screenRuns = screen.refs, screen.runs
+	local moved = false
+
+	for cutAt = 0, cuts - 1 do
+		local at, width = nodes[cutAt], widths[cutAt]
+		local node = refs[at]
+		if node == nil then error("no node was built at that index") end
+		local element = pointers[node.element]
+		if element == nil then error("the element of a text node is missing") end
+		local font = fontManager:get(element.fontId)
+
+		if font ~= nil then
+			local run
+			local nodeRun, runId = node.run, node.runId
+			local mask = bit.band(node.styleFlags, CUT_STYLE_BITS)
+			---@type wonderland.plugin.Layout.Cut?
+			local cut = cache ~= nil and cache[at] or nil
+
+			if cut ~= nil and cut.runId == runId and cut.width == width
+				and cut.font == font and cut.mask == mask then
+				font.used = true
+				run = cut.run
+			else
+				run = font:getRun(assert(strings[element.text]), width)
+
+				if cache ~= nil then
+					if cut == nil then
+						cut = {}
+						cache[at] = cut
+					end
+
+					cut.runId, cut.width, cut.font, cut.mask, cut.run =
+						runId, width, font, mask, run
+				end
+			end
+
+			if run ~= screenRuns[nodeRun] then
+				screenRuns[nodeRun] = run
+				screen.runViews[nodeRun - 1] = run.view
+				node.runId = run.id
+
+				-- A line that was cut is as wide as it was cut to, so that what comes after it
+				-- is placed against what is drawn rather than against what would not fit: the
+				-- row is solved again, and the duration beside a title moves to the title's new
+				-- end. A box whose width the style fixed is the size it was, so its cut line
+				-- changes nothing the solve reads.
+				if bit.band(mask, CUT_WIDTH) == 0 then
+					if node.widthUnit ~= CUT_ABS or node.wantWidth ~= run.width then
+						moved = true
+					end
+
+					node.widthUnit, node.wantWidth = CUT_ABS, run.width
+				end
+			end
 		end
 	end
 
@@ -1029,7 +1057,7 @@ function Layout:cutLines(screen, root, width, uncached)
 	end
 
 	if uncached then
-		return cutInto(screen, root, 0, 0, width, fontManager, nil)
+		return cutInto(screen, root, width, fontManager, nil)
 	end
 
 	local caches = self.cutCache
@@ -1044,7 +1072,7 @@ function Layout:cutLines(screen, root, width, uncached)
 		caches[screen] = cache
 	end
 
-	return cutInto(screen, root, 0, 0, width, fontManager, cache)
+	return cutInto(screen, root, width, fontManager, cache)
 end
 
 --- The size a screen of this window is solved at: the surface it is drawn into rather than the

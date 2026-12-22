@@ -8,6 +8,7 @@ local wonderlandElement = require("wonderland.element")
 local ffi = require("ffi")
 local bit = require("bit")
 local LayoutPlugin = require("wonderland.plugin.layout")
+local TextPlugin = require("wonderland.plugin.text")
 
 local okNative, nativeModule = pcall(require, "wonderland-native")
 local nativeAvailable = okNative and type(nativeModule) == "table" and nativeModule.available == true
@@ -89,7 +90,7 @@ test.skipIf(not nativeAvailable)("a mismatched struct offset refuses the library
 
 	for _, name in ipairs({ "wl_node.x", "wl_node.styleFlags", "wl_style.barWidth", "wl_style.fontSize",
 		"wl_element.maxLines", "wl_element.nextSibling", "wl_record.runId", "wl_record.scroll",
-		"wl_bar.max", "wl_bar.width", "wl_run_info.height", "wl_solver_slider.value",
+		"wl_bar.max", "wl_bar.width", "wl_run_info.height", "wl_walk.top",
 		"wl_solver_level.aux" }) do
 		local value = offsets[name]
 		test.truthy(value ~= nil, "the library reports " .. name)
@@ -718,4 +719,101 @@ test.skipIf(not nativeAvailable)("JIT-off dispatch builds and solves with the na
 
 	if wasOn then jit.on() end
 	if not ok then error(err) end
+end)
+
+--- A tree of rows and columns, some of whose lines are cut to the room they have, some of whose
+--- boxes name a font and some of which are fields as tall as what is in them.
+---@param seed { at: number }
+---@param depth number
+---@return wonderland.Element
+local function textTree(seed, depth)
+	---@param limit number
+	---@return number
+	local function pick(limit)
+		seed.at = (seed.at * 1103515245 + 12345) % 2147483648
+
+		return math.floor(seed.at / 2147483648 * limit)
+	end
+
+	local style = sty():w(40 + pick(200)):h(20 + pick(60)):pad(pick(5), pick(9)):gap(pick(4))
+	style = pick(2) == 0 and style:row() or style:column()
+	if pick(4) == 0 then style:text(10 + pick(6)) end
+	if pick(5) == 0 then style:font(2) end
+
+	local children = {}
+
+	for at = 1, depth > 0 and 1 + pick(4) or 0 do
+		if pick(2) == 0 then
+			children[at] = textTree(seed, depth - 1)
+		else
+			local line = text(pick(6) == 0 and "" or "a line " .. pick(9)):style(pick(3) == 0 and sty() or sty():ellipsis())
+			local run = { width = 30 + pick(300), height = 14, lineCount = 1, glyphs = nil, count = 0, id = 1 + pick(99) }
+
+			wonderlandElement.setRun(line, run)
+			line.fontId = pick(5)
+			children[at] = line
+		end
+	end
+
+	local box = div():style(style):children(children)
+
+	if pick(5) == 0 then
+		box:input({ name = "field", value = "one\ntwo", oninput = function() end, multiline = true })
+	end
+
+	return box
+end
+
+test.skipIf(not nativeAvailable)("the lines to measure and the lines to cut are the same found in C", function()
+	local seed = { at = 7 }
+	local texts, cuts = 0, 0
+
+	for frame = 1, 60 do
+		wonderlandElement.beginFrame()
+
+		local tree = textTree(seed, 4)
+		local screen = layout.new()
+
+		screen:fromElement(tree)
+		screen:solve(300, 200)
+
+		---@param collect fun(native: boolean): number, ffi.ptr<ffi.uint32_t>, ffi.ptr<ffi.uint32_t> | ffi.ptr<ffi.double>
+		---@return number
+		local function same(collect)
+			local count, first, second = collect(false)
+			local boxes, values = {}, {}
+
+			for at = 0, count - 1 do boxes[at], values[at] = first[at], second[at] end
+
+			local nativeCount, nativeFirst, nativeSecond = collect(true)
+
+			test.equal(nativeCount, count, "how many in frame " .. frame)
+
+			for at = 0, count - 1 do
+				test.equal(nativeFirst[at], boxes[at], "the box of entry " .. at .. " in frame " .. frame)
+				test.equal(nativeSecond[at], values[at], "and what goes with it")
+			end
+
+			return count
+		end
+
+		texts = texts + same(function(native) return TextPlugin.collect(tree, native) end)
+		cuts = cuts + same(function(native) return LayoutPlugin.collectCuts(screen, screen.root, 300, native) end)
+	end
+
+	test.truthy(texts > 100 and cuts > 50, "the trees had lines in them")
+end)
+
+test.skipIf(not nativeAvailable)("a tree that holds itself is named by the C build", function()
+	wonderlandElement.beginFrame()
+
+	local inner = div()
+	local outer = div():children(inner)
+
+	inner.childFirst, inner.childCount = outer.index, 1
+
+	local ok, err = pcall(function() layout.new():fromElement(outer) end)
+
+	test.falsy(ok)
+	test.includes(tostring(err), "holds itself")
 end)

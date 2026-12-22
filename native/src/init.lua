@@ -12,12 +12,12 @@ ffi.cdef [[
 	// native/wonderland_native.c. The pointers are void* here because the library takes
 	// arrays of the layout's own structs.
 	size_t wl_native_fields(const char **names, size_t *values, size_t capacity);
-	int wl_native_solve(void *nodes, const void *childIndices, void *bars,
-		const void *sliders, void *levels, uint32_t root, double width, double height,
-		uint32_t capacity);
 	// The whole numbers first in each of these, so that they are in registers. What does not fit there goes on
 	// the stack, where Apple's ARM packs a number of four bytes into four and everything else gives it eight,
 	// and a call LuaJIT has compiled gets that wrong: the build was given an element that was not there.
+	int wl_native_solve(uint32_t root, uint32_t elementCount, uint32_t capacity, void *nodes,
+		const void *childIndices, void *bars, void *const *blocks, void *levels, double width,
+		double height);
 	int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t elementCount,
 		uint32_t capacity, void *nodes, void *childIndices, void *bars, void *records,
 		const void *styles, void *const *blocks, const void *runInfo, void *buildElement,
@@ -32,12 +32,19 @@ ffi.cdef [[
 		void *stackX, void *stackY, void *stackZ, void *hitIndex, void *hitX, void *hitY,
 		void *hitZ, void *hitOrder, void *out, double x, double y);
 	int wl_native_walk(void *walk);
+	int wl_native_texts(uint32_t root, uint32_t elementCount, const void *styles, void *const *blocks,
+		void *stackElement, void *stackFrom, void *entryElement, void *entryFrom);
+	int wl_native_cuts(uint32_t root, uint32_t elementCount, uint32_t nodeCount, const void *nodes,
+		const void *childIndices, void *const *blocks, void *stackIndex, void *stackX,
+		void *stackRight, void *cutNode, void *cutWidth, double right);
 ]]
 
----@alias wonderland.Native.Solve fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, sliders: ffi.ptr<unknown>, levels: ffi.ptr<unknown>, root: number, width: number, height: number, capacity: number)
+---@alias wonderland.Native.Solve fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, elementCount: number, levels: ffi.ptr<unknown>, root: number, width: number, height: number, capacity: number)
 ---@alias wonderland.Native.Build fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, records: ffi.ptr<unknown>, styles: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, runInfo: ffi.ptr<unknown>, runCount: number, rootElement: number, elementCount: number, buildElement: ffi.ptr<unknown>, buildParent: ffi.ptr<unknown>, buildSlot: ffi.ptr<unknown>, out: ffi.ptr<unknown>, runNodes: ffi.ptr<unknown>, runHandles: ffi.ptr<unknown>, capacity: number)
 ---@alias wonderland.Native.Mark fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, elementCount: number, markIndex: ffi.ptr<unknown>, markX: ffi.ptr<unknown>, markY: ffi.ptr<unknown>, markZ: ffi.ptr<unknown>, hitElement: ffi.ptr<unknown>, hitZ: ffi.ptr<unknown>, hitOrder: ffi.ptr<unknown>, hitStyles: ffi.ptr<unknown>, pointerHovered: ffi.ptr<unknown>, out: ffi.ptr<unknown>, index: number, x: number, y: number, parentX: number, parentY: number, pressed: number, capacity: number)
 ---@alias wonderland.Native.Hover fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, elementCount: number, stackIndex: ffi.ptr<unknown>, stackX: ffi.ptr<unknown>, stackY: ffi.ptr<unknown>, stackZ: ffi.ptr<unknown>, hitIndex: ffi.ptr<unknown>, hitX: ffi.ptr<unknown>, hitY: ffi.ptr<unknown>, hitZ: ffi.ptr<unknown>, hitOrder: ffi.ptr<unknown>, out: ffi.ptr<unknown>, root: number, x: number, y: number, capacity: number)
+---@alias wonderland.Native.Texts fun(root: number, elementCount: number, styles: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, stackElement: ffi.ptr<unknown>, stackFrom: ffi.ptr<unknown>, entryElement: ffi.ptr<unknown>, entryFrom: ffi.ptr<unknown>): number
+---@alias wonderland.Native.Cuts fun(root: number, elementCount: number, nodeCount: number, nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, blocks: ffi.ptr<unknown>, stackIndex: ffi.ptr<unknown>, stackX: ffi.ptr<unknown>, stackRight: ffi.ptr<unknown>, cutNode: ffi.ptr<unknown>, cutWidth: ffi.ptr<unknown>, right: number): number
 
 ---@class wonderland.Native.Bind
 ---@field solve wonderland.Native.Solve
@@ -45,6 +52,8 @@ ffi.cdef [[
 ---@field mark wonderland.Native.Mark
 ---@field hover wonderland.Native.Hover
 ---@field walk fun(walk: ffi.ptr<unknown>): number
+---@field texts wonderland.Native.Texts
+---@field cuts wonderland.Native.Cuts
 
 ---@class wonderland.Native
 ---@field available boolean
@@ -55,6 +64,8 @@ ffi.cdef [[
 ---@field mark wonderland.Native.Mark?
 ---@field hover wonderland.Native.Hover?
 ---@field walk (fun(walk: ffi.ptr<unknown>): number)?
+---@field texts wonderland.Native.Texts?
+---@field cuts wonderland.Native.Cuts?
 ---@field verify fun(offsets: table<string, number>): boolean, string?
 ---@field bind fun(offsets: table<string, number>): wonderland.Native.Bind?, string?
 local native = { available = false }
@@ -139,9 +150,6 @@ local function expectedFields()
 
 	put("sizeof wl_run_info", ffi.sizeof("wl_run_info"))
 	offsets("wl_run_info", { "width", "height", "id", "lineCount" })
-
-	put("sizeof wl_solver_slider", ffi.sizeof("wl_solver_slider"))
-	offsets("wl_solver_slider", { "value", "min", "max", "slide" })
 
 	put("sizeof wl_solver_level", ffi.sizeof("wl_solver_level"))
 	offsets("wl_solver_level", { "index", "cursor", "visible", "autoCount", "placed", "phase",
@@ -273,15 +281,16 @@ function native.bind(offsets)
 	---@param nodes ffi.ptr<unknown>
 	---@param childIndices ffi.ptr<unknown>
 	---@param bars ffi.ptr<unknown>
-	---@param sliders ffi.ptr<unknown>
+	---@param blocks ffi.ptr<unknown>
+	---@param elementCount number
 	---@param levels ffi.ptr<unknown>
 	---@param root number
 	---@param width number
 	---@param height number
 	---@param capacity number
-	local function runSolve(nodes, childIndices, bars, sliders, levels, root, width, height, capacity)
-		local status = solveNative(nodes, childIndices, bars, sliders, levels, root, width,
-			height, capacity)
+	local function runSolve(nodes, childIndices, bars, blocks, elementCount, levels, root, width, height, capacity)
+		local status = solveNative(root, elementCount, capacity, nodes, childIndices, bars, blocks, levels,
+			width, height)
 
 		if status ~= 0 then
 			if status == 1 then
@@ -321,6 +330,13 @@ function native.bind(offsets)
 			runHandles)
 
 		if status ~= 0 then
+			if status == 2 then
+				error("The element tree holds itself: an element was laid out in a frame later than the one "
+					.. "it was made in. An element is built by the view and used in the repaint it was built "
+					.. "for -- one kept from an earlier frame points at whatever the slot it is in holds now",
+					0)
+			end
+
 			error("wonderland-native: build failed with status " .. tostring(status))
 		end
 	end
@@ -404,7 +420,15 @@ function native.bind(offsets)
 		end
 	end
 
-	return { solve = runSolve, build = runBuild, mark = runMark, hover = runHover, walk = lib.wl_native_walk }
+	return {
+		solve = runSolve,
+		build = runBuild,
+		mark = runMark,
+		hover = runHover,
+		walk = lib.wl_native_walk,
+		texts = lib.wl_native_texts,
+		cuts = lib.wl_native_cuts,
+	}
 end
 
 local okLoad, lib = pcall(function()
@@ -427,6 +451,8 @@ if okLoad then
 			native.mark = api.mark
 			native.hover = api.hover
 			native.walk = api.walk
+			native.texts = api.texts
+			native.cuts = api.cuts
 		else
 			native.error = bindError
 		end

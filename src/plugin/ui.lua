@@ -11,16 +11,11 @@ local time = require("wonderland.time")
 
 -- The layout module is where the node and bar structs and `memcmp` are declared, and the quad
 -- cache copies those structs before the walk reads them.
-assert(require("wonderland.layout"))
+local library = require("wonderland.layout").library
 
 -- The C draw walk is optional, the same way the layout's build and solve are: without it, or with
 -- WL_NATIVE=0, the Lua walk below draws the whole screen.
-local okNative, nativeModule = pcall(require, "wonderland-native")
----@type (fun(walk: ffi.ptr<unknown>): number)?
-local nativeWalk = nil
-if okNative and type(nativeModule) == "table" and os.getenv("WL_NATIVE") ~= "0" then
-	nativeWalk = nativeModule.walk --[[@as fun(walk: ffi.ptr<unknown>): number]]
-end
+local nativeWalk = library ~= nil and os.getenv("WL_NATIVE") ~= "0" and library.walk or nil
 
 -- What the C walk stops for: see WL_WALK_ in native/wonderland_native.c.
 local WALK_DONE, WALK_QUADS, WALK_LEVELS, WALK_CANVAS, WALK_FIELD = 0, 1, 2, 3, 4

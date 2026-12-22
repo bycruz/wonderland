@@ -149,15 +149,6 @@ typedef struct {
 	uint8_t r, g, b, a;
 } wl_bar;
 
-// What one node contributes to the slider phase, read from the live element by the Lua
-// module before each solve: the element's SLIDE flag and the three doubles its arithmetic
-// reads. The record array only keeps them as float32, which is not the value the Lua walk
-// reads.
-typedef struct {
-	double value, min, max;
-	uint32_t slide;
-} wl_solver_slider;
-
 // One slot of the solve's explicit stack, one slot per level of the tree: what the Lua walk
 // keeps in its twenty separate arrays, in one struct so the C call has one stack argument.
 typedef struct {
@@ -200,7 +191,9 @@ enum {
 enum {
 	WL_E_HOVERED = 1,
 	WL_E_PRESSED = 2,
+	WL_E_TEXT_INPUT = 8,
 	WL_E_SCROLLS = 16,
+	WL_E_SLIDE = 64,
 	WL_E_THUMB = 128,
 	WL_E_GROWS = 256,
 	WL_E_CLIPS = 1024,
@@ -259,9 +252,8 @@ static double wl_snap(double value) { return floor(value + 0.5); }
 
 // Returns 0 when the tree was solved, 1 when a node on the stack is out of the arrays, and
 // 2 when a child index is.
-EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar *bars,
-	const wl_solver_slider *sliders, wl_solver_level *levels, uint32_t root,
-	double width, double height, uint32_t capacity)
+EXPORT int wl_native_solve(uint32_t root, uint32_t elementCount, uint32_t capacity, wl_node *nodes, const uint32_t *childIndices,
+	wl_bar *bars, wl_element *const *blocks, wl_solver_level *levels, double width, double height)
 {
 	int32_t top = 0;
 
@@ -525,11 +517,11 @@ EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar 
 				s->phase = WL_NUB;
 			}
 		} else if (phase == WL_NUB) {
-			const wl_solver_slider *slider = &sliders[index - 1];
+			const wl_element *slider = wl_element_at(blocks, node->element, elementCount);
 
-			if (slider->slide != 0 && node->childCount > 0) {
+			if (slider != NULL && (slider->flags & WL_E_SLIDE) != 0 && node->childCount > 0) {
 				double range = slider->max - slider->min;
-				double at1 = range != 0 ? (slider->value - slider->min) / range : 0;
+				double at1 = range != 0 ? (slider->sliderValue - slider->min) / range : 0;
 
 				s->aux = at1 < 0 ? 0 : (at1 > 1 ? 1 : at1);
 				s->cursor = 0;
@@ -898,7 +890,8 @@ static int wl_build_add(wl_node *nodes, wl_record *records, wl_bar *bars,
 
 // Screen:build, sizeToRun and pushChildren in layout.lua: the nodes of one element tree in
 // depth first order, the runs of child indices that go with them and the screen's runs
-// mapping's inputs. Returns 0, or a nonzero status when the tree does not fit the arrays.
+// mapping's inputs. Returns 0, 1 when an index is out of its array, or 2 when the tree holds more
+// elements than the frame made, which is a tree that holds itself.
 EXPORT int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t elementCount,
 	uint32_t capacity, wl_node *nodes, uint32_t *childIndices, wl_bar *bars, wl_record *records,
 	const wl_style *styles, wl_element *const *blocks, const wl_run_info *runInfo,
@@ -924,6 +917,7 @@ EXPORT int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t ele
 		top = top - 1;
 
 		if (elementIndex == 0 || elementIndex > elementCount) return 1;
+		if (count >= elementCount) return 2;
 		const wl_element *entry =
 			&blocks[(elementIndex - 1) >> 9][(elementIndex - 1) & 511];
 
@@ -1029,7 +1023,8 @@ EXPORT int wl_native_build(uint32_t runCount, uint32_t rootElement, uint32_t ele
 			for (uint32_t at = 1; at <= children; at++) {
 				uint32_t next = top + children - at + 1;
 
-				if (next > capacity || child == 0 || child > elementCount) return 1;
+				if (child == 0 || child > elementCount) return 1;
+				if (next > capacity) return 2;
 
 				buildElement[next - 1] = child;
 				buildParent[next - 1] = nodeIndex;
@@ -1257,6 +1252,105 @@ EXPORT int wl_native_hover(uint32_t elementCount, uint32_t root, uint32_t capaci
 	out[2] = (double)blockOrder;
 
 	return 0;
+}
+
+// collectTextLua in plugin/text.lua: the elements a measure has something to do for -- the ones that
+// draw a line, hold one to be sized by, or name a font -- in the order the tree is walked, each with
+// the entry above it that its font is inherited from, nought for none. Returns how many there are,
+// or -1 for a tree that holds itself. The stack and the entries hold one slot an element.
+EXPORT int wl_native_texts(uint32_t root, uint32_t elementCount, const wl_style *styles,
+	wl_element *const *blocks, uint32_t *stackElement, uint32_t *stackFrom, uint32_t *entryElement,
+	uint32_t *entryFrom)
+{
+	const uint32_t typography = WL_P_FONT_FAMILY | WL_P_FONT_SIZE | WL_P_FONT_WEIGHT | WL_P_FONT_ITALIC;
+	uint32_t top = 1, entries = 0, seen = 0;
+
+	stackElement[0] = root;
+	stackFrom[0] = 0;
+
+	while (top > 0) {
+		uint32_t index = stackElement[--top];
+		uint32_t from = stackFrom[top];
+		const wl_element *element = wl_element_at(blocks, index, elementCount);
+
+		if (element == NULL || ++seen > elementCount) return -1;
+
+		if (element->nextSibling != 0 && index != root) {
+			stackElement[top] = element->nextSibling;
+			stackFrom[top++] = from;
+		}
+
+		const wl_style *base = &styles[element->baseStyle];
+		uint32_t sized = WL_E_TEXT_INPUT | WL_E_GROWS;
+
+		if (element->text != 0 || base->font != 0 || (base->flags & typography) != 0
+			|| (element->flags & sized) == sized) {
+			entryElement[entries] = index;
+			entryFrom[entries] = from;
+			from = ++entries;
+		}
+
+		if (element->childFirst != 0) {
+			stackElement[top] = element->childFirst;
+			stackFrom[top++] = from;
+		}
+	}
+
+	return (int)entries;
+}
+
+// collectCutsLua in plugin/layout.lua: the lines that asked to be cut to the room they have, each
+// with how much that is. Returns how many there are, or -1 when a node is out of the arrays. The
+// stack and the cuts hold one slot a node.
+EXPORT int wl_native_cuts(uint32_t root, uint32_t elementCount, uint32_t nodeCount,
+	const wl_node *nodes, const uint32_t *childIndices, wl_element *const *blocks,
+	uint32_t *stackIndex, double *stackX, double *stackRight, uint32_t *cutNode, double *cutWidth,
+	double right)
+{
+	uint32_t top = 1, cuts = 0;
+
+	stackIndex[0] = root;
+	stackX[0] = 0;
+	stackRight[0] = right;
+
+	while (top > 0) {
+		uint32_t index = stackIndex[--top];
+		double room = stackRight[top];
+
+		if (index == 0 || index > nodeCount) return -1;
+
+		const wl_node *node = &nodes[index - 1];
+		double x = stackX[top] + node->x;
+
+		if (node->run != 0 && (node->styleFlags & WL_P_ELLIPSIS) != 0) {
+			const wl_element *element = wl_element_at(blocks, node->element, elementCount);
+			double width = wl_min(node->width, room - x) - node->paddingLeft - node->paddingRight
+				- node->borderLeft - node->borderRight;
+
+			if (element == NULL) return -1;
+
+			if (element->fontId != 0 && element->text != 0 && width > 0) {
+				cutNode[cuts] = index;
+				cutWidth[cuts++] = width;
+			}
+		}
+
+		double contentRight = x + node->width - node->paddingRight;
+
+		for (uint32_t at = node->childCount; at-- > 0;) {
+			double limit = contentRight;
+
+			if (node->direction == 0 && at + 1 < node->childCount) {
+				limit = wl_min(contentRight, x + nodes[childIndices[node->firstChild + at] - 1].x);
+			}
+
+			stackIndex[top] = childIndices[node->firstChild + at - 1];
+			stackX[top] = x;
+			stackRight[top++] = wl_min(room, limit);
+		}
+	}
+
+	return (int)cuts;
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -2103,11 +2197,6 @@ static const struct {
 	WL_FIELD(wl_run_info, height),
 	WL_FIELD(wl_run_info, id),
 	WL_FIELD(wl_run_info, lineCount),
-	{ "sizeof wl_solver_slider", sizeof(wl_solver_slider) },
-	WL_FIELD(wl_solver_slider, value),
-	WL_FIELD(wl_solver_slider, min),
-	WL_FIELD(wl_solver_slider, max),
-	WL_FIELD(wl_solver_slider, slide),
 	{ "sizeof wl_solver_level", sizeof(wl_solver_level) },
 	WL_FIELD(wl_solver_level, index),
 	WL_FIELD(wl_solver_level, cursor),
