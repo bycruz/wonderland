@@ -31,7 +31,17 @@ ffi.cdef [[
 		int32_t rtl;
 		double width;
 	} wl_line;
+
+	// A run as the C walk draws it: its two arrays, which the run itself keeps alive.
+	typedef struct {
+		const wl_glyph *glyphs;
+		const wl_line *lines;
+		double width, height;
+		int32_t count, lineCount;
+	} wl_run_view;
 ]]
+
+local newRunView = ffi.typeof("wl_run_view")
 
 -- A fraction of a picture as the whole number of 65535ths a quad keeps it in, which is what
 -- narrowing a glyph's own fractions on every frame that draws it cost.
@@ -63,6 +73,7 @@ end
 ---@field glyphs wonderland.font.PlacedGlyph[]? # `wl_glyph`, one per glyph in the order they are drawn, nothing for an empty line
 ---@field count number # How many, since the array is not a Lua one
 ---@field id number # Stable for the life of the run: what a frame compares to tell whether a line changed
+---@field view wl_run_view? # `wl_run_view`: the same run as the C walk reads it
 
 --- One glyph of a run, placed from the run's top left corner. The language server cannot see an
 --- ffi.cdef, so the fields are spelled out here.
@@ -672,6 +683,7 @@ function Font:getRun(text, maxWidth)
 	glyphs = array,
 	count = drawn,
 	id = nextRunId,
+	view = newRunView(array, lines, widest, lineStep * lineCount, drawn, lineCount),
 	}
 
 	self.runs[key] = run
@@ -688,17 +700,6 @@ function Font:getRun(text, maxWidth)
 	self.recentAt = self.recentAt % RUN_CACHE_LIMIT + 1
 
 	return run
-end
-
---- The picture the first face of the font is in, which is what a glyph with no picture of its own
---- is drawn from.
----@return number
-function Font:picture()
-	local first = self.atlases[1]
-	if first == nil then error("a font has no primary atlas") end
-	local sheet = first.sheets[1]
-
-	return sheet ~= nil and sheet.texture or 0
 end
 
 --- Gives the font's pictures back, and everything measured into them: the sheets and their textures,

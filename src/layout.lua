@@ -17,6 +17,10 @@ local ffi = require("ffi")
 local style = require("wonderland.style")
 local wonderlandElement = require("wonderland.element")
 
+-- The walk's struct below points at the structs these two declare.
+require("wonderland.font.font")
+require("wonderland.util.quad_batch")
+
 -- The element arena and the style arena are what the solver reads, so their arrays are
 -- taken once: what the frame has written into them changes, which of them it is does not.
 local pointers = wonderlandElement.pointers
@@ -183,6 +187,42 @@ ffi.cdef [[
 	} wl_solver_level;
 ]]
 
+-- What the C draw walk is handed and hands back: see `wonderland.plugin.UI:walkNative`. Declared
+-- here because the library is loaded here, and checks every struct it shares when it is.
+ffi.cdef [[
+	typedef struct {
+		double left, top, right, bottom;
+		double radius;                 // nought for a clip with square corners
+		double boxLeft, boxTop, boxRight, boxBottom;
+	} wl_walk_clip;
+
+	// One slot of the walk's stack, one a level of the tree.
+	typedef struct {
+		uint32_t node, cursor, phase, clip;
+		double x, y, z;
+		wl_walk_clip own;
+	} wl_walk_level;
+
+	typedef struct {
+		const void *nodes;             // the screen, as the layout solved it
+		const uint32_t *childIndices;
+		const wl_bar *bars;
+		const void *runViews;
+		void *const *blocks;           // and the elements it was built from
+		void *instances;               // the batch, and how far into it the walk has written
+		uint32_t *batchRuns;
+		wl_walk_level *levels;
+		double width, height;          // the size of the frame
+		double texture;                // the picture the batch's last run samples
+		double x, y, z;                // where the node the walk stopped at is, and its clip
+		wl_walk_clip clip;
+		uint32_t nodeCount, elementCount, caretElement;
+		uint32_t capacity, quads, runCount;
+		uint32_t levelCapacity, top;
+		uint32_t node, needed;         // the node it stopped at, or how many quads it wants room for
+	} wl_walk;
+]]
+
 -- The two structs have to agree, field for field and type for type, for as many bytes as a node
 -- copies: a field added to one and not the other would have every node reading a style's worth of
 -- memory that does not line up, which shows up as a screen that draws nonsense. Checked once, at
@@ -205,6 +245,7 @@ local STYLE_COPY = ffi.offsetof("wl_style", "barWidth")
 local nodeArray = ffi.typeof("wl_node[?]") --[[@as fun(capacity: number): ffi.array<wonderland.Node>]]
 local barArray = ffi.typeof("wl_bar[?]")
 local recordArray = ffi.typeof("wl_record[?]")
+local runViewArray = ffi.typeof("const wl_run_view *[?]")
 -- Whether every solve is written to the log, which is a question asked of the environment once
 -- rather than once a frame: a repaint asks nothing of a process that is not being debugged.
 local DIFF_DEBUG = os.getenv("WL_DIFF_DEBUG") ~= nil
@@ -384,6 +425,7 @@ local layout = {}
 ---@field childCount number # Child indices in use
 ---@field capacity number
 ---@field runs wonderland.font.Run[] # And the measured line each text node draws
+---@field runViews ffi.ptr<ffi.ptr<wl_run_view>> # The same lines as the C walk reads them, by the same index less one
 ---@field changed boolean # Whether this frame is different from the one the gpu has
 ---@field lastRecords ffi.ptr<wl_record> # What the frame the gpu was last given was built from
 ---@field lastCount number
@@ -539,6 +581,7 @@ function layout.new(capacity)
 	lastHeight = 0,
 	changed = true,
 	runs = {},
+	runViews = runViewArray(capacity),
 	root = 0,
 	hoverCount = 0,
 	}, Screen)
@@ -566,6 +609,9 @@ function Screen:reserve(nodes)
 	local childIndices = ffi.new("uint32_t[?]", capacity)
 	local bars = barArray(capacity)
 	local records = recordArray(capacity)
+	local runViews = runViewArray(capacity)
+
+	ffi.copy(runViews, self.runViews, self.capacity * ffi.sizeof("void *"))
 
 	if self.count > 0 then
 		ffi.copy(nodes_, self.nodes, self.count * NODE_SIZE)
@@ -584,6 +630,7 @@ function Screen:reserve(nodes)
 	self.childIndices = childIndices
 	self.bars = bars
 	self.records = records
+	self.runViews = runViews
 	self.lastRecords = recordArray(capacity)
 	self.lastCount = 0
 	self.capacity = capacity
@@ -871,6 +918,7 @@ end
 ---@param run wonderland.font.Run
 local function sizeToRun(screen, node, index, run)
 	screen.runs[index] = run
+	screen.runViews[index - 1] = run.view
 	node.run, node.runId = index, run.id
 
 	-- What the frame was built from remembers the line by what the font measured, not by where this
@@ -1831,10 +1879,14 @@ local function buildNativeTree(screen, element)
 	screen.root = root
 
 	local runNodes, runHandles = screen.runNodes, screen.runHandles
-	local screenRuns = screen.runs
+	local screenRuns, runViews = screen.runs, screen.runViews
 
 	for at = 1, runCount do
-		screenRuns[runNodes[at - 1]] = runs[runHandles[at - 1]]
+		local node, run = runNodes[at - 1], runs[runHandles[at - 1]]
+		if run == nil then error("a measured line of the frame is missing") end
+
+		screenRuns[node] = run
+		runViews[node - 1] = run.view
 	end
 
 	return root

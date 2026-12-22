@@ -1,12 +1,12 @@
 /*
- * The layout build and solve, in C, for the interpreter.
+ * The layout build and solve and the draw walk, in C.
  *
  * Direct translations of Screen:fromElement's build (build, add, sizeToRun, pushChildren,
- * applyOver, lighten) and solveTree in wonderland's src/layout.lua: the same order of
- * operations and the same arithmetic, so the nodes, records, bars and boxes come out
- * bit-for-bit the same. They exist because every FFI field access is a call into C from
- * the interpreter, which is where the JIT is absent (iOS, BEAT_INTERP=1). With the JIT on
- * the Lua walk compiles to plain loads and stays the one that runs.
+ * applyOver, lighten) and solveTree in wonderland's src/layout.lua, and of generateNodeQuads in
+ * src/plugin/ui.lua: the same order of operations and the same arithmetic, so the nodes, records,
+ * bars, boxes and quads come out bit-for-bit the same. Every FFI field access is a call into C
+ * from the interpreter, which is where the JIT is absent (iOS, BEAT_INTERP=1), and even compiled
+ * the Lua walks are slower and keep leaving their traces.
  *
  * No memory is allocated here: the node, bar, record and scratch arrays are the screen's
  * own, the elements and styles are the arenas', and the layout check in src/init.lua
@@ -1259,6 +1259,631 @@ EXPORT int wl_native_hover(uint32_t elementCount, uint32_t root, uint32_t capaci
 	return 0;
 }
 
+// ────────────────────────────────────────────────────────────────
+// the draw walk
+// ────────────────────────────────────────────────────────────────
+
+// One placed glyph and one line of a run: font.lua's wl_glyph and wl_line.
+typedef struct {
+	float x;
+	int32_t y, width, height;
+	uint32_t uv0, uv1;
+	float pen;
+	float advance;
+	uint32_t texture;
+	uint32_t cluster;
+	int32_t own;
+} wl_glyph;
+
+typedef struct {
+	int32_t first, count;
+	int32_t rtl;
+	double width;
+} wl_line;
+
+// What a run is drawn from, kept by the run beside its two arrays: font.lua's wl_run_view.
+typedef struct {
+	const wl_glyph *glyphs;
+	const wl_line *lines;
+	double width, height;
+	int32_t count, lineCount;
+} wl_run_view;
+
+// One quad as the gpu is given it: quad_batch.lua's wl_instance.
+typedef struct {
+	float c0x, c0y, c1x, c1y, c2x, c2y, c3x, c3y;
+	float centreX, centreY;
+	float innerX, innerY;
+	float texture;
+	float z;
+	uint32_t rgba;
+	uint16_t u0, v0, u1, v1;
+	uint16_t radius, band, blur;
+	uint8_t own, border;
+	float clipLeft, clipTop, clipRight, clipBottom;
+} wl_instance;
+
+// The clip a box is drawn in, and the box its round corners belong to where it has any.
+typedef struct {
+	double left, top, right, bottom;
+	double radius;
+	double boxLeft, boxTop, boxRight, boxBottom;
+} wl_walk_clip;
+
+// One level of the tree the walk is in: the node, which of its children is next, where it is, and
+// which level keeps the clip it is drawn in -- one above it, or its own where it scrolls. A level
+// is named rather than pointed at so that the stack can be copied to a bigger one.
+typedef struct {
+	uint32_t node, cursor, phase, clip;
+	double x, y, z;
+	wl_walk_clip own;
+} wl_walk_level;
+
+// What a walk is drawn with, where it has got to, and what it stopped for: plugin/ui.lua's
+// wl_walk. Everything the C side keeps between two calls of one frame is here.
+typedef struct {
+	const wl_node *nodes;
+	const uint32_t *childIndices;
+	const wl_bar *bars;
+	const wl_run_view *const *runViews;
+	wl_element *const *blocks;
+	wl_instance *instances;
+	uint32_t *batchRuns;
+	wl_walk_level *levels;
+	double width, height;
+	double texture;
+	double x, y, z;
+	wl_walk_clip clip;
+	uint32_t nodeCount, elementCount, caretElement;
+	uint32_t capacity, quads, runCount;
+	uint32_t levelCapacity, top;
+	uint32_t node, needed;
+} wl_walk;
+
+// What a walk stopped for. Everything but WL_WALK_DONE and WL_WALK_BROKEN is answered by the
+// caller, which then calls again.
+enum {
+	WL_WALK_DONE = 0,
+	WL_WALK_QUADS = 1,  // the batch has no room for the next node: `needed` more quads
+	WL_WALK_LEVELS = 2, // the tree is deeper than the levels there are
+	WL_WALK_CANVAS = 3, // `node` draws itself, at x, y and z and in `clip`
+	WL_WALK_FIELD = 4,  // `node` is the field with the caret: its whole subtree is the caller's
+	WL_WALK_BROKEN = 5
+};
+
+// Where a level is: nothing of it drawn, drawn as far as its canvas, or drawn and going through
+// its children.
+enum { WL_LEVEL_ENTER = 0, WL_LEVEL_CANVAS = 1, WL_LEVEL_CHILDREN = 2, WL_LEVEL_LEAVE = 3 };
+
+// The most quads a node draws besides its text: a shadow, a background and four borders.
+enum { WL_NODE_QUADS = 6, WL_BAR_QUADS = 2 };
+
+#define WL_UV_WHOLE 0xFFFFFFFFu
+
+// A quad on its way to the batch, in pixels: quad_batch.lua's request.
+typedef struct {
+	double left, top, right, bottom;
+	double z;
+	double radius, band, blur, border, spread;
+	int hasBand;
+	uint32_t colour, texture, uv0, uv1;
+	uint8_t own;
+} wl_quad;
+
+// A whole number that may be negative or past 32 bits, wrapped to 32 as LuaJIT's bit.tobit does.
+static uint32_t wl_wrap(double value) { return (uint32_t)(int64_t)value; }
+
+static uint32_t wl_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+	return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | (uint32_t)a << 24;
+}
+
+// toHalf in quad_batch.lua.
+static uint16_t wl_half(double value)
+{
+	if (!(value > 0)) return 0;
+
+	float narrow = (float)value;
+	uint32_t bits;
+	memcpy(&bits, &narrow, sizeof bits);
+	uint32_t exponent = (bits >> 23) & 0xff;
+
+	if (exponent < 113) return 0;
+	if (exponent > 143) return 0x7bff;
+
+	return (uint16_t)(((exponent - 112) << 10) + (((bits & 0x7fffff) + 0x1000) >> 13));
+}
+
+// convertZ in plugin/ui.lua.
+static double wl_depth(double z) { return 1 - wl_min(z, 100000) / 1000000; }
+
+// The next instance of the batch, in the run of the picture it samples. The caller has checked
+// that there is room.
+static wl_instance *wl_batch_next(wl_walk *walk, uint32_t texture)
+{
+	if ((double)texture != walk->texture) {
+		walk->batchRuns[walk->runCount * 2] = texture;
+		walk->batchRuns[walk->runCount * 2 + 1] = walk->quads;
+		walk->runCount++;
+		walk->texture = texture;
+	}
+
+	return &walk->instances[walk->quads++];
+}
+
+// putCorners in quad_batch.lua. What is left out of the instance here is written by the caller.
+static void wl_put_corners(wl_instance *to, const wl_quad *q, double left, double top, double right,
+	double bottom)
+{
+	to->c0x = (float)left;
+	to->c0y = (float)top;
+	to->c1x = (float)right;
+	to->c1y = (float)top;
+	to->c2x = (float)right;
+	to->c2y = (float)bottom;
+	to->c3x = (float)left;
+	to->c3y = (float)bottom;
+	to->u0 = (uint16_t)(q->uv0 & 0xffff);
+	to->v0 = (uint16_t)(q->uv0 >> 16);
+	to->u1 = (uint16_t)(q->uv1 & 0xffff);
+	to->v1 = (uint16_t)(q->uv1 >> 16);
+	to->z = (float)q->z;
+	to->rgba = q->colour;
+	to->texture = (float)q->texture;
+	to->own = q->own;
+}
+
+// putBox in quad_batch.lua: a square quad that shows whole.
+static void wl_put_box(wl_walk *walk, const wl_quad *q, double left, double top, double right,
+	double bottom)
+{
+	wl_instance *to = wl_batch_next(walk, q->texture);
+
+	wl_put_corners(to, q, left, top, right, bottom);
+	to->centreX = (float)((left + right) * 0.5);
+	to->centreY = (float)((top + bottom) * 0.5);
+	to->innerX = (float)(fabs(right - left) * (walk->width * 0.5) * 0.5);
+	to->innerY = (float)(fabs(bottom - top) * (walk->height * 0.5) * 0.5);
+	to->radius = 0;
+	to->band = 0;
+	to->blur = 0;
+	to->border = 0;
+	to->clipLeft = 0;
+	to->clipTop = 0;
+	to->clipRight = 0;
+	to->clipBottom = 0;
+}
+
+// putCut in quad_batch.lua: a quad with an edge of its own, cut against `box` and -- where the
+// clip it is in is round there -- by the clip's own box.
+static void wl_put_cut(wl_walk *walk, const wl_quad *q, const double drawn[4], const double box[4],
+	const double clip[4], double radius, double band)
+{
+	wl_instance *to = wl_batch_next(walk, q->texture);
+	double scaleX = walk->width * 0.5, scaleY = walk->height * 0.5;
+	double halfX = fabs(box[2] - box[0]) * scaleX * 0.5;
+	double halfY = fabs(box[3] - box[1]) * scaleY * 0.5;
+	double limit = wl_min(halfX, halfY);
+
+	wl_put_corners(to, q, drawn[0], drawn[1], drawn[2], drawn[3]);
+
+	if (clip[2] > clip[0] && clip[1] > clip[3]) {
+		limit = wl_min((clip[2] - clip[0]) * scaleX * 0.5, (clip[1] - clip[3]) * scaleY * 0.5);
+	}
+
+	radius = wl_min(radius, limit);
+
+	to->centreX = (float)((box[0] + box[2]) * 0.5);
+	to->centreY = (float)((box[1] + box[3]) * 0.5);
+	to->innerX = (float)(halfX - radius);
+	to->innerY = (float)(halfY - radius);
+	to->clipLeft = (float)clip[0];
+	to->clipTop = (float)clip[1];
+	to->clipRight = (float)clip[2];
+	to->clipBottom = (float)clip[3];
+	to->radius = wl_half(radius);
+	to->band = wl_half(band);
+	to->blur = wl_half(q->blur);
+	to->border = (uint8_t)wl_max(0, wl_min(255, floor(q->border + 0.5)));
+}
+
+static int wl_inside_corner(const wl_walk_clip *clip, double x, double y, double radius)
+{
+	double innerLeft = clip->boxLeft + radius, innerTop = clip->boxTop + radius;
+	double innerRight = clip->boxRight - radius, innerBottom = clip->boxBottom - radius;
+
+	if (x < clip->boxLeft || x > clip->boxRight || y < clip->boxTop || y > clip->boxBottom) return 0;
+
+	double nearestX = x < innerLeft ? innerLeft : (x > innerRight ? innerRight : x);
+	double nearestY = y < innerTop ? innerTop : (y > innerBottom ? innerBottom : y);
+	double dx = x - nearestX, dy = y - nearestY;
+
+	return dx * dx + dy * dy <= radius * radius + 0.001;
+}
+
+// insideRoundedClip in plugin/ui.lua.
+static int wl_inside_clip(const wl_walk_clip *clip, double left, double top, double right, double bottom)
+{
+	double radius = wl_min(wl_min(clip->radius, (clip->boxRight - clip->boxLeft) * 0.5),
+		(clip->boxBottom - clip->boxTop) * 0.5);
+
+	if (radius <= 0) return 1;
+
+	return wl_inside_corner(clip, left, top, radius) && wl_inside_corner(clip, right, top, radius)
+		&& wl_inside_corner(clip, left, bottom, radius) && wl_inside_corner(clip, right, bottom, radius);
+}
+
+// clippedQuad in plugin/ui.lua: the quad, cut to the clip it is drawn in. Answers whether it was
+// cut by the clip's round corners.
+static int wl_clipped_quad(wl_walk *walk, const wl_walk_clip *clip, const wl_quad *q)
+{
+	double left = q->left, top = q->top, right = q->right, bottom = q->bottom;
+	double grow = q->blur > 0 ? q->blur * 2 : q->spread;
+	double drawnLeft = left - grow, drawnTop = top - grow;
+	double drawnRight = right + grow, drawnBottom = bottom + grow;
+
+	if (wl_max(drawnLeft, clip->left) >= wl_min(drawnRight, clip->right)
+		|| wl_max(drawnTop, clip->top) >= wl_min(drawnBottom, clip->bottom)) {
+		return 0;
+	}
+
+	double scaleX = 2 / walk->width, scaleY = 2 / walk->height;
+	double radius = q->radius;
+	double band = q->hasBand ? q->band : 1;
+	int banded = q->hasBand;
+	int cutRound = clip->radius > 0
+		&& !wl_inside_clip(clip, drawnLeft, drawnTop, drawnRight, drawnBottom);
+	double none[4] = { 0, 0, 0, 0 };
+
+	if (q->blur > 0) {
+		band = radius > 0 ? 1 / (2 * q->blur) : 0;
+		banded = 1;
+	}
+
+	double box[4] = { left * scaleX - 1.0, 1.0 - top * scaleY, right * scaleX - 1.0, 1.0 - bottom * scaleY };
+
+	if (!cutRound && drawnLeft >= clip->left && drawnTop >= clip->top && drawnRight <= clip->right
+		&& drawnBottom <= clip->bottom) {
+		if (!banded && !(radius > 0) && !(q->border > 0)) {
+			wl_put_box(walk, q, box[0], box[1], box[2], box[3]);
+			return 0;
+		}
+
+		double drawn[4] = { drawnLeft * scaleX - 1.0, 1.0 - drawnTop * scaleY,
+			drawnRight * scaleX - 1.0, 1.0 - drawnBottom * scaleY };
+
+		wl_put_cut(walk, q, drawn, box, none, radius, band);
+		return 0;
+	}
+
+	double drawn[4] = { wl_max(drawnLeft, clip->left) * scaleX - 1.0,
+		1.0 - wl_max(drawnTop, clip->top) * scaleY,
+		wl_min(drawnRight, clip->right) * scaleX - 1.0,
+		1.0 - wl_min(drawnBottom, clip->bottom) * scaleY };
+
+	if (cutRound) {
+		double round[4] = { clip->boxLeft * scaleX - 1.0, 1.0 - clip->boxTop * scaleY,
+			clip->boxRight * scaleX - 1.0, 1.0 - clip->boxBottom * scaleY };
+
+		wl_put_cut(walk, q, drawn, box, round, clip->radius, 1);
+		return 1;
+	}
+
+	wl_put_cut(walk, q, drawn, box, none, radius, banded ? band : (radius > 0 ? 1 : 0));
+	return 0;
+}
+
+// The glyphs of a run, line by line: generateTextQuads in plugin/ui.lua for a run nothing of is
+// selected. A glyph crossing the edge of its pane is drawn after the ones inside it, as there. A
+// glyph with no ink -- a space -- is no quad at all.
+static void wl_text_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node *node,
+	const wl_run_view *run, double x, double y, double z)
+{
+	if (run->glyphs == NULL) return;
+
+	double reachX = run->width + run->height, reachY = run->height * 2;
+
+	if (clip->left - (x + reachX) > 0 || (x - reachX) - clip->right > 0
+		|| clip->top - (y + reachY) > 0 || (y - reachY) - clip->bottom > 0) {
+		return;
+	}
+
+	double scaleX = 2 / walk->width, scaleY = 2 / walk->height;
+	int tight = node->blur == 0 && clip->radius <= 0;
+	int edges = 0;
+	wl_quad q = { 0 };
+
+	q.z = wl_depth(z);
+	q.colour = wl_rgba(node->fgR, node->fgG, node->fgB, node->fgA);
+	q.blur = node->blur;
+
+	for (int pass = 0; pass < 2; pass++) {
+		for (int32_t at = 0; at < run->lineCount; at++) {
+			const wl_line *line = &run->lines[at];
+			double originX = x;
+
+			if (node->justify == 1) {
+				originX = x + floor((node->width - line->width) / 2 + 0.5);
+			} else if (node->justify == 2) {
+				originX = x + node->width - line->width;
+			}
+
+			for (int32_t index = line->first; index < line->first + line->count; index++) {
+				const wl_glyph *glyph = &run->glyphs[index];
+
+				if (glyph->width <= 0) continue;
+
+				q.left = floor(originX + glyph->x + 0.5);
+				q.top = floor(y + glyph->y + 0.5);
+				q.right = q.left + glyph->width;
+				q.bottom = q.top + glyph->height;
+				q.uv0 = glyph->uv0;
+				q.uv1 = glyph->uv1;
+				q.texture = glyph->texture;
+				q.own = (uint8_t)glyph->own;
+
+				if (!tight) {
+					wl_clipped_quad(walk, clip, &q);
+				} else if (q.left >= clip->left && q.top >= clip->top && q.right <= clip->right
+					&& q.bottom <= clip->bottom) {
+					if (pass == 0) {
+						wl_put_box(walk, &q, q.left * scaleX - 1.0, 1.0 - q.top * scaleY,
+							q.right * scaleX - 1.0, 1.0 - q.bottom * scaleY);
+					}
+				} else if (pass == 0) {
+					edges = 1;
+				} else {
+					wl_clipped_quad(walk, clip, &q);
+				}
+			}
+		}
+
+		if (!edges) return;
+	}
+}
+
+// shadowQuads and backgroundQuads in plugin/ui.lua: what is under a node's own canvas and text.
+static void wl_box_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node *node, double x,
+	double y, double z)
+{
+	if (node->shadowA > 0) {
+		double blur = node->shadowBlur;
+		wl_quad q = { 0 };
+
+		q.left = x + node->shadowX;
+		q.top = y + node->shadowY;
+		q.right = x + node->shadowX + node->width;
+		q.bottom = y + node->shadowY + node->height;
+		q.z = wl_depth(z);
+		q.colour = wl_rgba(node->shadowR, node->shadowG, node->shadowB, node->shadowA);
+		q.uv1 = WL_UV_WHOLE;
+		q.radius = node->radius;
+		q.band = blur > 0 ? 1 / (2 * blur) : 1;
+		q.hasBand = 1;
+		q.spread = blur + 1;
+		wl_clipped_quad(walk, clip, &q);
+	}
+
+	if (node->paint != 0) {
+		wl_quad q = { 0 };
+
+		q.left = x;
+		q.top = y;
+		q.right = x + node->width;
+		q.bottom = y + node->height;
+		q.z = wl_depth(z);
+		q.colour = wl_rgba(node->bgR, node->bgG, node->bgB, node->bgA);
+		q.texture = node->texture;
+		q.uv0 = node->u0 | (uint32_t)node->v0 << 16;
+		q.uv1 = node->u1 | (uint32_t)node->v1 << 16;
+		q.radius = node->radius;
+		q.blur = node->blur;
+		wl_clipped_quad(walk, clip, &q);
+	}
+}
+
+static void wl_border_side(wl_walk *walk, const wl_walk_clip *clip, wl_quad *q, double x, double y,
+	double width, double height)
+{
+	if (width <= 0 || height <= 0) return;
+
+	q->left = x;
+	q->top = y;
+	q->right = x + width;
+	q->bottom = y + height;
+	wl_clipped_quad(walk, clip, q);
+}
+
+// borderQuads in plugin/ui.lua: one ring where the four sides agree, and a quad a side otherwise.
+static void wl_border_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node *node, double x,
+	double y, double z)
+{
+	int32_t top = node->borderTop, right = node->borderRight;
+	int32_t bottom = node->borderBottom, left = node->borderLeft;
+	wl_quad q = { 0 };
+
+	if (top <= 0 && right <= 0 && bottom <= 0 && left <= 0) return;
+
+	q.colour = wl_rgba(node->borderR, node->borderG, node->borderB, node->borderA);
+	q.uv1 = WL_UV_WHOLE;
+
+	if (top > 0 && top == right && top == bottom && top == left) {
+		q.z = z + 1;
+		q.radius = node->radius;
+		q.band = 1;
+		q.hasBand = 1;
+		q.border = top;
+		wl_border_side(walk, clip, &q, x, y, node->width, node->height);
+		return;
+	}
+
+	q.z = wl_depth(z + 1);
+	q.blur = node->blur;
+	wl_border_side(walk, clip, &q, x, y, node->width, top);
+	wl_border_side(walk, clip, &q, x, y + node->height - bottom, node->width, bottom);
+	wl_border_side(walk, clip, &q, x, y, left, node->height);
+	wl_border_side(walk, clip, &q, x + node->width - right, y, right, node->height);
+}
+
+// scrollBarQuads in plugin/ui.lua: the track and the thumb of a box with something to scroll.
+static void wl_bar_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node *node,
+	const wl_bar *bar, double x, double y, double z)
+{
+	double left = x + node->width - bar->width;
+	double thumb = node->height * (node->height / (node->height + bar->max));
+	wl_quad q = { 0 };
+
+	if (thumb < bar->least) thumb = bar->least;
+	if (thumb > node->height) thumb = node->height;
+
+	double span = node->height - thumb;
+	double at = wl_min(wl_max(node->scroll / bar->max, 0), 1);
+	double top = y + (span > 0 ? at * span : 0);
+
+	q.left = left;
+	q.top = y;
+	q.right = left + bar->width;
+	q.bottom = y + node->height;
+	q.z = wl_depth(z);
+	q.colour = wl_wrap(bar->r + bar->g * 256.0 + bar->b * 65536.0 + bar->a * 0.25 * 16777216.0);
+	q.uv1 = WL_UV_WHOLE;
+
+	// A thumb whose track the round corners of the pane cut is as round as they are.
+	if (wl_clipped_quad(walk, clip, &q)) {
+		q.radius = clip->radius;
+		q.band = 1;
+		q.hasBand = 1;
+	}
+
+	q.top = top;
+	q.bottom = top + thumb;
+	q.z = wl_depth(z + 1);
+	q.colour = wl_rgba(bar->r, bar->g, bar->b, bar->a);
+	wl_clipped_quad(walk, clip, &q);
+}
+
+// Whether the batch has room for `quads` more, asked before a node draws any of them so that a
+// walk that stopped for room starts the node again from nothing.
+static int wl_walk_room(wl_walk *walk, uint32_t quads)
+{
+	walk->needed = quads;
+	return walk->capacity - walk->quads >= quads;
+}
+
+// generateNodeQuads in plugin/ui.lua, for everything but the field with the caret: the quads of a
+// laid out screen, written into the batch in the order the Lua walk writes them. What it cannot do
+// itself it stops for and is called again after: see the WL_WALK_ constants.
+EXPORT int wl_native_walk(wl_walk *walk)
+{
+	while (walk->top > 0) {
+		wl_walk_level *level = &walk->levels[walk->top - 1];
+
+		if (level->node == 0 || level->node > walk->nodeCount) return WL_WALK_BROKEN;
+
+		const wl_node *node = &walk->nodes[level->node - 1];
+		const wl_walk_clip *clip = &walk->levels[level->clip].own;
+
+		if (level->phase == WL_LEVEL_ENTER) {
+			const wl_element *element = wl_element_at(walk->blocks, node->element, walk->elementCount);
+
+			if (walk->caretElement != 0 && node->element == walk->caretElement) {
+				walk->node = level->node;
+				walk->x = level->x;
+				walk->y = level->y;
+				walk->z = level->z;
+				walk->clip = *clip;
+				walk->top--;
+				return WL_WALK_FIELD;
+			}
+
+			if (!wl_walk_room(walk, WL_NODE_QUADS)) return WL_WALK_QUADS;
+
+			level->x = level->x + node->x;
+			level->y = level->y + node->y;
+			if (node->zIndex > level->z) level->z = node->zIndex;
+			level->phase = WL_LEVEL_CANVAS;
+
+			if (node->visible != 0) {
+				wl_box_quads(walk, clip, node, level->x, level->y, level->z);
+
+				if (element != NULL && element->oncanvas != 0) {
+					walk->node = level->node;
+					walk->x = level->x;
+					walk->y = level->y;
+					walk->z = level->z;
+					walk->clip = *clip;
+					return WL_WALK_CANVAS;
+				}
+			}
+		}
+
+		if (level->phase == WL_LEVEL_CANVAS) {
+			if (node->visible != 0) {
+				const wl_run_view *run = node->run != 0 ? walk->runViews[node->run - 1] : NULL;
+
+				if (!wl_walk_room(walk, WL_NODE_QUADS + (run != NULL ? (uint32_t)run->count : 0))) {
+					return WL_WALK_QUADS;
+				}
+
+				if (run != NULL) wl_text_quads(walk, clip, node, run, level->x, level->y, level->z);
+				wl_border_quads(walk, clip, node, level->x, level->y, level->z);
+			}
+
+			if (node->scrolls != 0) {
+				double right = level->x + node->width, bottom = level->y + node->height;
+
+				level->own.left = wl_max(clip->left, level->x);
+				level->own.top = wl_max(clip->top, level->y);
+				level->own.right = wl_min(right, clip->right);
+				level->own.bottom = wl_min(bottom, clip->bottom);
+				level->own.radius = node->radius;
+				level->own.boxLeft = level->x;
+				level->own.boxTop = level->y;
+				level->own.boxRight = right;
+				level->own.boxBottom = bottom;
+				level->clip = walk->top - 1;
+				clip = &level->own;
+			}
+
+			level->cursor = 0;
+			level->phase = WL_LEVEL_CHILDREN;
+		}
+
+		if (level->phase == WL_LEVEL_CHILDREN) {
+			if (level->cursor < node->childCount) {
+				if (walk->top >= walk->levelCapacity) return WL_WALK_LEVELS;
+
+				wl_walk_level *below = level + 1;
+
+				below->node = walk->childIndices[node->firstChild + level->cursor - 1];
+				below->phase = WL_LEVEL_ENTER;
+				below->x = level->x;
+				below->y = level->y;
+				below->z = level->z;
+				below->clip = level->clip;
+				level->cursor++;
+				walk->top++;
+				continue;
+			}
+
+			level->phase = WL_LEVEL_LEAVE;
+		}
+
+		if (node->scrolls == 1 && node->visible != 0) {
+			const wl_bar *bar = &walk->bars[level->node - 1];
+
+			if (bar->width > 0 && bar->max > 0) {
+				if (!wl_walk_room(walk, WL_BAR_QUADS)) return WL_WALK_QUADS;
+				wl_bar_quads(walk, clip, node, bar, level->x, level->y, level->z);
+			}
+		}
+
+		walk->top--;
+	}
+
+	return WL_WALK_DONE;
+}
+
 // The offsets of every field the build and solve read or write, plus the sizes of the
 // structs they walk, so src/init.lua can refuse the library when its cdef and this file
 // disagree. Filling names/values rather than returning a struct keeps the check itself
@@ -1506,7 +2131,101 @@ static const struct {
 	WL_FIELD(wl_solver_level, totalMain),
 	WL_FIELD(wl_solver_level, offset),
 	WL_FIELD(wl_solver_level, spacing),
-	WL_FIELD(wl_solver_level, aux)
+	WL_FIELD(wl_solver_level, aux),
+	{ "sizeof wl_glyph", sizeof(wl_glyph) },
+	WL_FIELD(wl_glyph, x),
+	WL_FIELD(wl_glyph, y),
+	WL_FIELD(wl_glyph, width),
+	WL_FIELD(wl_glyph, height),
+	WL_FIELD(wl_glyph, uv0),
+	WL_FIELD(wl_glyph, uv1),
+	WL_FIELD(wl_glyph, texture),
+	WL_FIELD(wl_glyph, own),
+	{ "sizeof wl_line", sizeof(wl_line) },
+	WL_FIELD(wl_line, first),
+	WL_FIELD(wl_line, count),
+	WL_FIELD(wl_line, width),
+	{ "sizeof wl_run_view", sizeof(wl_run_view) },
+	WL_FIELD(wl_run_view, glyphs),
+	WL_FIELD(wl_run_view, lines),
+	WL_FIELD(wl_run_view, width),
+	WL_FIELD(wl_run_view, height),
+	WL_FIELD(wl_run_view, count),
+	WL_FIELD(wl_run_view, lineCount),
+	{ "sizeof wl_instance", sizeof(wl_instance) },
+	WL_FIELD(wl_instance, c0x),
+	WL_FIELD(wl_instance, c0y),
+	WL_FIELD(wl_instance, c1x),
+	WL_FIELD(wl_instance, c1y),
+	WL_FIELD(wl_instance, c2x),
+	WL_FIELD(wl_instance, c2y),
+	WL_FIELD(wl_instance, c3x),
+	WL_FIELD(wl_instance, c3y),
+	WL_FIELD(wl_instance, centreX),
+	WL_FIELD(wl_instance, centreY),
+	WL_FIELD(wl_instance, innerX),
+	WL_FIELD(wl_instance, innerY),
+	WL_FIELD(wl_instance, texture),
+	WL_FIELD(wl_instance, z),
+	WL_FIELD(wl_instance, rgba),
+	WL_FIELD(wl_instance, u0),
+	WL_FIELD(wl_instance, v0),
+	WL_FIELD(wl_instance, u1),
+	WL_FIELD(wl_instance, v1),
+	WL_FIELD(wl_instance, radius),
+	WL_FIELD(wl_instance, band),
+	WL_FIELD(wl_instance, blur),
+	WL_FIELD(wl_instance, own),
+	WL_FIELD(wl_instance, border),
+	WL_FIELD(wl_instance, clipLeft),
+	WL_FIELD(wl_instance, clipTop),
+	WL_FIELD(wl_instance, clipRight),
+	WL_FIELD(wl_instance, clipBottom),
+	{ "sizeof wl_walk_clip", sizeof(wl_walk_clip) },
+	WL_FIELD(wl_walk_clip, left),
+	WL_FIELD(wl_walk_clip, top),
+	WL_FIELD(wl_walk_clip, right),
+	WL_FIELD(wl_walk_clip, bottom),
+	WL_FIELD(wl_walk_clip, radius),
+	WL_FIELD(wl_walk_clip, boxLeft),
+	WL_FIELD(wl_walk_clip, boxTop),
+	WL_FIELD(wl_walk_clip, boxRight),
+	WL_FIELD(wl_walk_clip, boxBottom),
+	{ "sizeof wl_walk_level", sizeof(wl_walk_level) },
+	WL_FIELD(wl_walk_level, node),
+	WL_FIELD(wl_walk_level, cursor),
+	WL_FIELD(wl_walk_level, phase),
+	WL_FIELD(wl_walk_level, clip),
+	WL_FIELD(wl_walk_level, x),
+	WL_FIELD(wl_walk_level, y),
+	WL_FIELD(wl_walk_level, z),
+	WL_FIELD(wl_walk_level, own),
+	{ "sizeof wl_walk", sizeof(wl_walk) },
+	WL_FIELD(wl_walk, nodes),
+	WL_FIELD(wl_walk, childIndices),
+	WL_FIELD(wl_walk, bars),
+	WL_FIELD(wl_walk, runViews),
+	WL_FIELD(wl_walk, blocks),
+	WL_FIELD(wl_walk, instances),
+	WL_FIELD(wl_walk, batchRuns),
+	WL_FIELD(wl_walk, levels),
+	WL_FIELD(wl_walk, width),
+	WL_FIELD(wl_walk, height),
+	WL_FIELD(wl_walk, texture),
+	WL_FIELD(wl_walk, x),
+	WL_FIELD(wl_walk, y),
+	WL_FIELD(wl_walk, z),
+	WL_FIELD(wl_walk, clip),
+	WL_FIELD(wl_walk, nodeCount),
+	WL_FIELD(wl_walk, elementCount),
+	WL_FIELD(wl_walk, caretElement),
+	WL_FIELD(wl_walk, capacity),
+	WL_FIELD(wl_walk, quads),
+	WL_FIELD(wl_walk, runCount),
+	WL_FIELD(wl_walk, levelCapacity),
+	WL_FIELD(wl_walk, top),
+	WL_FIELD(wl_walk, node),
+	WL_FIELD(wl_walk, needed)
 #undef WL_FIELD
 };
 

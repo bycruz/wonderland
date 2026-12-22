@@ -31,6 +31,7 @@ ffi.cdef [[
 		const void *nodes, const void *childIndices, void *const *blocks, void *stackIndex,
 		void *stackX, void *stackY, void *stackZ, void *hitIndex, void *hitX, void *hitY,
 		void *hitZ, void *hitOrder, void *out, double x, double y);
+	int wl_native_walk(void *walk);
 ]]
 
 ---@alias wonderland.Native.Solve fun(nodes: ffi.ptr<unknown>, childIndices: ffi.ptr<unknown>, bars: ffi.ptr<unknown>, sliders: ffi.ptr<unknown>, levels: ffi.ptr<unknown>, root: number, width: number, height: number, capacity: number)
@@ -43,6 +44,7 @@ ffi.cdef [[
 ---@field build wonderland.Native.Build
 ---@field mark wonderland.Native.Mark
 ---@field hover wonderland.Native.Hover
+---@field walk fun(walk: ffi.ptr<unknown>): number
 
 ---@class wonderland.Native
 ---@field available boolean
@@ -52,6 +54,7 @@ ffi.cdef [[
 ---@field build wonderland.Native.Build?
 ---@field mark wonderland.Native.Mark?
 ---@field hover wonderland.Native.Hover?
+---@field walk (fun(walk: ffi.ptr<unknown>): number)?
 ---@field verify fun(offsets: table<string, number>): boolean, string?
 ---@field bind fun(offsets: table<string, number>): wonderland.Native.Bind?, string?
 local native = { available = false }
@@ -146,6 +149,31 @@ local function expectedFields()
 		"contentWidth", "contentHeight", "containerMain", "containerCross", "autoMain", "totalMain",
 		"offset", "spacing", "aux" })
 
+	put("sizeof wl_glyph", ffi.sizeof("wl_glyph"))
+	offsets("wl_glyph", { "x", "y", "width", "height", "uv0", "uv1", "texture", "own" })
+
+	put("sizeof wl_line", ffi.sizeof("wl_line"))
+	offsets("wl_line", { "first", "count", "width" })
+
+	put("sizeof wl_run_view", ffi.sizeof("wl_run_view"))
+	offsets("wl_run_view", { "glyphs", "lines", "width", "height", "count", "lineCount" })
+
+	put("sizeof wl_instance", ffi.sizeof("wl_instance"))
+	offsets("wl_instance", { "c0x", "c0y", "c1x", "c1y", "c2x", "c2y", "c3x", "c3y", "centreX", "centreY", "innerX",
+		"innerY", "texture", "z", "rgba", "u0", "v0", "u1", "v1", "radius", "band", "blur", "own",
+		"border", "clipLeft", "clipTop", "clipRight", "clipBottom" })
+
+	put("sizeof wl_walk_clip", ffi.sizeof("wl_walk_clip"))
+	offsets("wl_walk_clip", { "left", "top", "right", "bottom", "radius", "boxLeft", "boxTop", "boxRight", "boxBottom" })
+
+	put("sizeof wl_walk_level", ffi.sizeof("wl_walk_level"))
+	offsets("wl_walk_level", { "node", "cursor", "phase", "clip", "x", "y", "z", "own" })
+
+	put("sizeof wl_walk", ffi.sizeof("wl_walk"))
+	offsets("wl_walk", { "nodes", "childIndices", "bars", "runViews", "blocks", "instances", "batchRuns", "levels",
+		"width", "height", "texture", "x", "y", "z", "clip", "nodeCount", "elementCount",
+		"caretElement", "capacity", "quads", "runCount", "levelCapacity", "top", "node", "needed" })
+
 	return fields
 end
 
@@ -196,7 +224,7 @@ end
 ---@param lib ffi.namespace*
 ---@return table<string, number>?, string?
 local function readOffsets(lib)
-	local capacity = 256
+	local capacity = 512
 	local names = ffi.new("const char*[?]", capacity)
 	local values = ffi.new("size_t[?]", capacity)
 	local count = tonumber(lib.wl_native_fields(names, values, capacity))
@@ -376,7 +404,7 @@ function native.bind(offsets)
 		end
 	end
 
-	return { solve = runSolve, build = runBuild, mark = runMark, hover = runHover }
+	return { solve = runSolve, build = runBuild, mark = runMark, hover = runHover, walk = lib.wl_native_walk }
 end
 
 local okLoad, lib = pcall(function()
@@ -398,6 +426,7 @@ if okLoad then
 			native.build = api.build
 			native.mark = api.mark
 			native.hover = api.hover
+			native.walk = api.walk
 		else
 			native.error = bindError
 		end

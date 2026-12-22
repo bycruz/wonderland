@@ -963,6 +963,7 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager, cach
 
 				if run ~= screenRuns[nodeRun] then
 					screenRuns[nodeRun] = run
+					screen.runViews[nodeRun - 1] = run.view
 					node.runId = run.id
 
 					-- A line that was cut is as wide as it was cut to, so that what comes after it

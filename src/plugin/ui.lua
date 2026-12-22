@@ -13,6 +13,18 @@ local time = require("wonderland.time")
 -- cache copies those structs before the walk reads them.
 assert(require("wonderland.layout"))
 
+-- The C draw walk is optional, the same way the layout's build and solve are: without it, or with
+-- WL_NATIVE=0, the Lua walk below draws the whole screen.
+local okNative, nativeModule = pcall(require, "wonderland-native")
+---@type (fun(walk: ffi.ptr<unknown>): number)?
+local nativeWalk = nil
+if okNative and type(nativeModule) == "table" and os.getenv("WL_NATIVE") ~= "0" then
+	nativeWalk = nativeModule.walk --[[@as fun(walk: ffi.ptr<unknown>): number]]
+end
+
+-- What the C walk stops for: see WL_WALK_ in native/wonderland_native.c.
+local WALK_DONE, WALK_QUADS, WALK_LEVELS, WALK_CANVAS, WALK_FIELD = 0, 1, 2, 3, 4
+
 -- The element arena, read by the node's index into it: what a caret is for, and what has been
 -- typed into the field it belongs to.
 local pointers, strings = wonderlandElement.pointers, wonderlandElement.strings
@@ -205,6 +217,10 @@ local now = time.now
 ---@field tickers wonderland.plugin.UI.Ticker[] # What the app asked to be called back on
 ---@field frameClip wonderland.plugin.UI.Clip? # The clip of a frame being walked: see `UI:walk`
 ---@field quadCache wonderland.plugin.UI.QuadCache # The quads of subtrees remembered between frames
+---@field native boolean # Whether the C walk draws the screen rather than the Lua one
+---@field nativeState wl_walk? # What the C walk is handed, kept between frames
+---@field nativeLevels ffi.ptr<wl_walk_level>? # Its stack
+---@field nativeClip wonderland.plugin.UI.Clip? # The clip a canvas or a field it stopped at is drawn in
 ---@field frame (fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow))?
 ---@field present fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow)
 ---@field requestRedraw fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, forced: boolean?)
@@ -250,6 +266,7 @@ function UI.new(layoutPlugin, renderPlugin)
 	batch = QuadBatch.new(),
 	canvas = Canvas.new(),
 	quadCache = newQuadCache(),
+	native = nativeWalk ~= nil,
 	tickers = {},
 	frameInterval = FRAME_INTERVAL,
 	caretBlink = CARET_BLINK,
@@ -696,6 +713,11 @@ local walkLineBases = {}
 ---@param picture number
 ---@param blur number
 local function clippedGlyph(batch, clip, glyph, left, top, zIndex, colour, picture, blur)
+	-- A glyph with no ink, which is a space, is no quad.
+	if glyph.width <= 0 then
+		return
+	end
+
 	request.left, request.top = left, top
 	request.right, request.bottom = left + glyph.width, top + glyph.height
 	request.z, request.colour, request.texture = zIndex, colour, picture
@@ -716,30 +738,16 @@ end
 ---@param x number # Absolute, so the glyphs land on whole pixels
 ---@param y number
 ---@param z number
----@param fontManager FontManager
 ---@param value string? # What the run was measured from, where a selection is counted in its bytes
 ---@param from number? # The first byte of it a selection covers, where there is one
 ---@param to number?
-local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, value, from, to)
+local function generateTextQuads(batch, clip, run, node, x, y, z, value, from, to)
 	-- What a glyph is drawn in is the same for every glyph of the line, so it is packed once here
 	-- rather than four numbers narrowed into a colour per glyph: the colour of the text, and the one
 	-- that reads on the highlight for a glyph the selection covers.
 	local ink = QuadBatch.rgba(node.fgR, node.fgG, node.fgB, node.fgA)
 	local marked = QuadBatch.rgba(SELECTION_TEXT_R, SELECTION_TEXT_G, SELECTION_TEXT_B, node.fgA)
 	local selecting = value ~= nil and from ~= nil and to ~= nil and from < to
-
-	-- The picture a glyph is drawn from is the one it was measured in, because a line may be drawn
-	-- by more than one face: a character the font an app named has no glyph for is drawn from the
-	-- face after it in the chain, and the run's glyphs name the picture each of them is in. What
-	-- the font itself answers with is where a glyph with no picture of its own is drawn from, which
-	-- is a glyph of a font that was measured with no gpu under it.
-	local font = node.font ~= 0 and fontManager:get(node.font - 1)
-	or assert(fontManager:getDefault(), "No font to draw text with: load one and make it the default")
-
-	-- Where a glyph with no picture of its own is drawn from, which is the same answer for every
-	-- glyph of the line: asked once, since asking it per glyph is a walk of the font's faces per
-	-- glyph per frame.
-	local fallback = font:picture()
 
 	-- A run with nothing in it is a line that is drawn as nothing: a field with no value, a box
 	-- whose text is the empty string, which is most rows of most screens. It is asked once rather
@@ -825,7 +833,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 
 					clippedGlyph(batch, clip, glyph, math.floor(originX + glyph.x + 0.5),
 						math.floor(y + glyph.y + 0.5), zIndex, colour,
-						glyph.texture ~= 0 and glyph.texture or fallback, blur)
+						glyph.texture, blur)
 				end
 
 				local break_ = assert(value):find("\n", lineBase + 1, true)
@@ -840,7 +848,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 
 					clippedGlyph(batch, clip, glyph, math.floor(originX + glyph.x + 0.5),
 						math.floor(y + glyph.y + 0.5), zIndex, ink,
-						glyph.texture ~= 0 and glyph.texture or fallback, blur)
+						glyph.texture, blur)
 				end
 			end
 		end
@@ -925,9 +933,11 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 
 			-- One comparison for the four edges of the clip: the largest of how far the box goes
 			-- past each of them is a maximum rather than four branches, and it is nought or less
-			-- for a glyph that is wholly inside.
-			if math.max(clipLeft - left, clipTop - top, right - clipRight, bottom - clipBottom) <= 0 then
-				local picture = glyph.texture ~= 0 and glyph.texture or fallback
+			-- for a glyph that is wholly inside. One with no ink is left to the pass after this,
+			-- which draws nothing for it.
+			if math.max(clipLeft - left, clipTop - top, right - clipRight, bottom - clipBottom,
+				1 - glyph.width) <= 0 then
+				local picture = glyph.texture
 
 				if picture ~= batch.texture then
 					batch:openRun(picture)
@@ -964,8 +974,9 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 			local top = math.floor(y + glyph.y + 0.5)
 			local right, bottom = left + glyph.width, top + glyph.height
 
-			if math.max(clipLeft - left, clipTop - top, right - clipRight, bottom - clipBottom) <= 0 then
-				local picture = glyph.texture ~= 0 and glyph.texture or fallback
+			if math.max(clipLeft - left, clipTop - top, right - clipRight, bottom - clipBottom,
+				1 - glyph.width) <= 0 then
+				local picture = glyph.texture
 
 				if picture ~= batch.texture then
 					batch:openRun(picture)
@@ -997,7 +1008,7 @@ local function generateTextQuads(batch, clip, run, node, x, y, z, fontManager, v
 
 			clippedGlyph(batch, clip, glyph, math.floor(edgeOrigin + glyph.x + 0.5),
 				math.floor(y + glyph.y + 0.5), zIndex, selecting and edgeColours[edge] or ink,
-				glyph.texture ~= 0 and glyph.texture or fallback, blur)
+				glyph.texture, blur)
 		end
 	end
 end
@@ -2063,8 +2074,7 @@ local function textQuads(node, element, inside, x, y, z, clip)
 
 	local screen = walkScreen --[[@as wonderland.Layout.Screen]]
 
-	generateTextQuads(walkBatch, clip, assert(screen.runs[node.run]), node, x, y, z, walkFontManager, value, from,
-		to)
+	generateTextQuads(walkBatch, clip, assert(screen.runs[node.run]), node, x, y, z, value, from, to)
 end
 
 --- The border of a box, drawn after the box it is on so it lands on top of it. A uniform border on a
@@ -2150,6 +2160,8 @@ local function scrollBarQuads(node, bar, x, y, z, clip)
 
 	clippedQuad(walkBatch, clip, request)
 
+	-- The cut the track was given is left in the request: a thumb whose track the round corners of
+	-- the pane cut is as round as they are.
 	request.left, request.top = left, top
 	request.right, request.bottom = left + bar.width, top + thumb
 	request.z, request.colour = convertZ(z + 1), QuadBatch.rgba(bar.r, bar.g, bar.b, bar.a)
@@ -2436,6 +2448,90 @@ local function generateNodeQuads(clip, index, parentX, parentY, parentZ, inField
 					cacheFinishPending(entry)
 				end
 			end
+		end
+	end
+end
+
+--- A clip of the C walk's, as the table a draw in Lua is handed.
+---@param into wonderland.plugin.UI.Clip
+---@param from wl_walk_clip
+---@return wonderland.plugin.UI.Clip
+local function readClip(into, from)
+	into.left, into.top, into.right, into.bottom = from.left, from.top, from.right, from.bottom
+	into.radius = from.radius
+	into.boxLeft, into.boxTop, into.boxRight, into.boxBottom =
+		from.boxLeft, from.boxTop, from.boxRight, from.boxBottom
+
+	return into
+end
+
+--- The quads of the frame, written by the C walk. It draws everything but what only Lua can: an
+--- element with a canvas of its own calls the app, and the field with the caret measures the text
+--- in it. The walk stops at each of those with where it is, and goes on once it has been drawn.
+---@param self wonderland.plugin.UI
+---@param screen wonderland.Layout.Screen
+---@param root number
+---@param clip wonderland.plugin.UI.Clip
+local function generateNativeQuads(self, screen, root, clip)
+	if nativeWalk == nil then error("the native draw walk was not loaded") end
+
+	local batch = walkBatch
+	local walk = self.nativeState
+
+	if walk == nil then
+		walk = ffi.new("wl_walk")
+		self.nativeState = walk
+		self.nativeClip = {}
+		self.nativeLevels = ffi.new("wl_walk_level[?]", 64)
+		walk.levelCapacity = 64
+	end
+
+	local drawClip = assert(self.nativeClip)
+	local levels = assert(self.nativeLevels)
+
+	walk.nodes, walk.childIndices, walk.bars = screen.nodes, screen.childIndices, screen.bars
+	walk.runViews, walk.blocks = screen.runViews, wonderlandElement.blockPtrs
+	walk.nodeCount, walk.elementCount = screen.count, wonderlandElement.count()
+	walk.caretElement = walkCaret ~= nil and walkCaret.element.index or 0
+	walk.width, walk.height = walkWidth, walkHeight
+	walk.levels = levels
+
+	walk.clip.left, walk.clip.top, walk.clip.right, walk.clip.bottom = clip.left, clip.top, clip.right, clip.bottom
+	walk.clip.radius = 0
+	levels[0].own = walk.clip
+	levels[0].node, levels[0].phase, levels[0].clip = root, 0, 0
+	levels[0].x, levels[0].y, levels[0].z = 0, 0, 0
+	walk.top = 1
+
+	while true do
+		walk.instances, walk.batchRuns = batch.instances, batch.runs
+		walk.capacity, walk.quads, walk.runCount = batch.capacity, batch.quads, batch.runCount
+		walk.texture = batch.texture
+
+		local stopped = nativeWalk(walk)
+
+		batch.quads, batch.runCount, batch.texture = walk.quads, walk.runCount, walk.texture
+
+		if stopped == WALK_DONE then
+			return
+		elseif stopped == WALK_CANVAS then
+			local node = screen:node(walk.node)
+
+			canvasQuads(assert(pointers[node.element]), node, walk.x, walk.y, walk.z,
+				readClip(drawClip, walk.clip))
+		elseif stopped == WALK_FIELD then
+			generateNodeQuads(readClip(drawClip, walk.clip), walk.node, walk.x, walk.y, walk.z, nil)
+		elseif stopped == WALK_QUADS then
+			batch:reserve(batch.quads + walk.needed)
+		elseif stopped == WALK_LEVELS then
+			local capacity = walk.levelCapacity * 2
+			local grown = ffi.new("wl_walk_level[?]", capacity)
+
+			ffi.copy(grown, levels, walk.top * ffi.sizeof("wl_walk_level"))
+			levels = grown
+			self.nativeLevels, walk.levels, walk.levelCapacity = grown, grown, capacity
+		else
+			error("wonderland-native: the draw walk met a node that is not in the screen")
 		end
 	end
 end
@@ -2993,8 +3089,12 @@ function UI:walk(window, ctx)
 	local cache = self.quadCache
 	local cacheEnabled = cache.enabled
 
+	-- The C walk writes a quad in less time than the cache takes to say it has it, so the cache
+	-- is the Lua walk's alone.
+	local native = self.native
+
 	walkCache = cache
-	walkCacheOn = cacheEnabled and cacheBegin(cache, walkScreen)
+	walkCacheOn = not native and cacheEnabled and cacheBegin(cache, walkScreen)
 
 	-- Only a walk that can reuse reads the generation: a scrolling frame brings the cache up
 	-- false above, and the walk of it is then what it was before the cache existed.
@@ -3014,9 +3114,13 @@ function UI:walk(window, ctx)
 		frameClip.right, frameClip.bottom = width, height
 	end
 
-	generateNodeQuads(frameClip, assert(ctx.root), 0, 0, nil, nil)
+	if native then
+		generateNativeQuads(self, walkScreen, assert(ctx.root), frameClip)
+	else
+		generateNodeQuads(frameClip, assert(ctx.root), 0, 0, nil, nil)
+	end
 
-	if cacheEnabled then
+	if cacheEnabled and not native then
 		cacheEnd(cache)
 	end
 

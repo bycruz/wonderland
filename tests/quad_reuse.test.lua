@@ -48,14 +48,30 @@ local INSTANCE_SIZE = QuadBatch.INSTANCE_SIZE
 ---@field glyphs table<number, QuadReuseGlyph>?
 ---@field count number
 ---@field id number
+---@field view wl_run_view?
+
+--- The run as a font hands it out: its glyphs and lines in arrays of structs, and the view of both
+--- the C walk reads.
+---@param run QuadReuseRun
+---@return QuadReuseRun
+local function asFontRun(run)
+	run.lines = ffi.new("wl_line[?]", run.lineCount, run.lines) --[[@as table<number, QuadReuseLine>]]
+
+	if run.glyphs ~= nil then
+		run.glyphs = ffi.new("wl_glyph[?]", run.count, run.glyphs) --[[@as table<number, QuadReuseGlyph>]]
+	end
+
+	run.view = ffi.new("wl_run_view", run.glyphs, run.lines, run.width, run.height, run.count, run.lineCount)
+
+	return run
+end
 
 local nextRunId = 0
 ---@type table<string, QuadReuseRun>
 local runCache = {}
 
 --- A line measured by a fixed font: six pixels a glyph, fourteen a line, textures cycling so
---- runs change between texts, and a glyph with no picture of its own now and then so the walk
---- takes a font's fallback picture.
+--- runs change between texts, and no ink for a space.
 ---@param value string
 ---@param maxWidth number?
 ---@return QuadReuseRun
@@ -89,13 +105,13 @@ local function makeRun(value, maxWidth)
 			glyphs[glyphAt] = {
 				x = x,
 				y = 0,
-				width = 5,
+				width = byte == 32 and 0 or 5,
 				height = 10,
 				pen = x,
 				advance = 6,
 				uv0 = (byte % 7) * 3000,
 				uv1 = (byte % 7) * 3000 + 2999,
-				texture = byte % 3 == 0 and 0 or 10 + byte % 4,
+				texture = 10 + byte % 4,
 				cluster = at,
 				own = 2,
 			}
@@ -122,7 +138,7 @@ local function makeRun(value, maxWidth)
 	nextRunId = nextRunId + 1
 
 	---@type QuadReuseRun
-	local run = {
+	local run = asFontRun({
 		width = widest,
 		height = line * 14,
 		lines = lines,
@@ -130,7 +146,7 @@ local function makeRun(value, maxWidth)
 		glyphs = glyphAt > 0 and glyphs or nil,
 		count = glyphAt,
 		id = nextRunId,
-	}
+	})
 
 	runCache[key] = run
 
@@ -138,18 +154,11 @@ local function makeRun(value, maxWidth)
 end
 
 ---@class QuadReuseFont
----@field picture fun(): number
 ---@field getRun fun(self: unknown, value: string, maxWidth: number?): QuadReuseRun
 
 ---@class QuadReuseFontManager
 ---@field get fun(self: unknown, id: number): QuadReuseFont
 ---@field getDefault fun(self: unknown): QuadReuseFont
-
-local FALLBACK_PICTURE = 777
-
-local function fontPicture()
-	return FALLBACK_PICTURE
-end
 
 ---@param _ unknown
 ---@param value string
@@ -161,7 +170,6 @@ end
 
 ---@type QuadReuseFont
 local fakeFont = {
-	picture = fontPicture,
 	getRun = fontGetRun,
 }
 
@@ -205,6 +213,7 @@ local fakeFontManager = {
 ---@field screen wonderland.Layout.Screen
 ---@field cachedUI wonderland.plugin.UI
 ---@field freshUI wonderland.plugin.UI
+---@field nativeUI wonderland.plugin.UI? # The C walk, where the library loaded
 ---@field window wonderland.RenderWindow
 
 ---@class QuadReuseHarness: QuadReuseTarget
@@ -509,12 +518,17 @@ local function newHarness()
 		renderPlugin --[[@as wonderland.plugin.UI.Render]])
 
 	freshUI.quadCache.enabled = false
+	cachedUI.native, freshUI.native = false, false
+
+	local nativeUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
+		renderPlugin --[[@as wonderland.plugin.UI.Render]])
 
 	---@type QuadReuseHarness
 	local harness = {
 		screen = layout.new(),
 		cachedUI = cachedUI --[[@as wonderland.plugin.UI]],
 		freshUI = freshUI --[[@as wonderland.plugin.UI]],
+		nativeUI = nativeUI.native and nativeUI --[[@as wonderland.plugin.UI]] or nil,
 		state = state,
 		window = window --[[@as wonderland.RenderWindow]],
 	}
@@ -538,7 +552,25 @@ local function buildFrame(harness)
 	return root
 end
 
---- Walks the same solved screen with and without reuse.
+---@param walked wonderland.QuadBatch
+---@param fresh wonderland.QuadBatch
+---@param label string
+local function checkBatch(walked, fresh, label)
+	test.equal(walked.quads, fresh.quads, label .. ": quad count")
+	test.equal(walked.runCount, fresh.runCount, label .. ": run count")
+
+	if walked.quads > 0 then
+		local bytes = walked.quads * INSTANCE_SIZE
+		test.equal(ffi.C.memcmp(walked.instances, fresh.instances, bytes), 0, label .. ": instance bytes")
+	end
+
+	if walked.runCount > 0 then
+		local bytes = walked.runCount * RUN_NUMBERS * ffi.sizeof("uint32_t")
+		test.equal(ffi.C.memcmp(walked.runs, fresh.runs, bytes), 0, label .. ": run bytes")
+	end
+end
+
+--- Walks the same solved screen with and without reuse, and with the C walk.
 ---@param harness QuadReuseTarget
 ---@param root number
 ---@param label string
@@ -548,21 +580,15 @@ local function checkFrame(harness, root, label)
 
 	harness.cachedUI:walk(harness.window, cachedCtx --[[@as wonderland.plugin.Layout.Context]])
 	harness.freshUI:walk(harness.window, freshCtx --[[@as wonderland.plugin.Layout.Context]])
+	checkBatch(harness.cachedUI.batch, harness.freshUI.batch, label)
 
-	local cached, fresh = harness.cachedUI.batch, harness.freshUI.batch
+	local nativeUI = harness.nativeUI
 
-	test.equal(cached.quads, fresh.quads, label .. ": quad count")
-	test.equal(cached.runCount, fresh.runCount, label .. ": run count")
+	if nativeUI ~= nil then
+		local nativeCtx = { screen = harness.screen, root = root }
 
-	if cached.quads > 0 then
-		local bytes = cached.quads * INSTANCE_SIZE
-		test.equal(ffi.C.memcmp(cached.instances, fresh.instances, bytes), 0,
-			label .. ": instance bytes")
-	end
-
-	if cached.runCount > 0 then
-		local bytes = cached.runCount * RUN_NUMBERS * ffi.sizeof("uint32_t")
-		test.equal(ffi.C.memcmp(cached.runs, fresh.runs, bytes), 0, label .. ": run bytes")
+		nativeUI:walk(harness.window, nativeCtx --[[@as wonderland.plugin.Layout.Context]])
+		checkBatch(nativeUI.batch, harness.freshUI.batch, label .. " in C")
 	end
 end
 
@@ -600,7 +626,7 @@ local function makeResourceRun(value, id, generation)
 		}
 	end
 
-	return {
+	return asFontRun({
 		width = count * 6,
 		height = 14,
 		lines = { [0] = { first = 0, count = count, rtl = 0, width = count * 6 } },
@@ -608,7 +634,7 @@ local function makeResourceRun(value, id, generation)
 		glyphs = count > 0 and glyphs or nil,
 		count = count,
 		id = id,
-	}
+	})
 end
 
 ---@class QuadReuseResourceTextureManager
@@ -619,7 +645,6 @@ end
 
 ---@class QuadReuseResourceFont
 ---@field generation number
----@field picture fun(self: QuadReuseResourceFont): number
 ---@field getRun fun(self: QuadReuseResourceFont, value: string, maxWidth: number?): QuadReuseRun
 ---@field releaseAtlases fun(self: QuadReuseResourceFont)
 ---@field flush fun(self: QuadReuseResourceFont, frame: number?, unusedFor: number?): boolean
@@ -656,11 +681,6 @@ local function newResourceHarness()
 	local lastRunId = 0
 	local used = false
 	local lastUsed = 0
-
-	---@return number
-	local function resourcePicture()
-		return textureManager.picture
-	end
 
 	---@param self QuadReuseResourceFont
 	---@param value string
@@ -724,7 +744,6 @@ local function newResourceHarness()
 
 	font = {
 		generation = 0,
-		picture = resourcePicture,
 		getRun = resourceGetRun,
 		releaseAtlases = resourceRelease,
 		flush = resourceFlush,
@@ -770,12 +789,17 @@ local function newResourceHarness()
 		renderPlugin --[[@as wonderland.plugin.UI.Render]])
 
 	freshUI.quadCache.enabled = false
+	cachedUI.native, freshUI.native = false, false
+
+	local nativeUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
+		renderPlugin --[[@as wonderland.plugin.UI.Render]])
 
 	---@type QuadReuseResourceHarness
 	local harness = {
 		screen = layout.new(),
 		cachedUI = cachedUI --[[@as wonderland.plugin.UI]],
 		freshUI = freshUI --[[@as wonderland.plugin.UI]],
+		nativeUI = nativeUI.native and nativeUI --[[@as wonderland.plugin.UI]] or nil,
 		window = window --[[@as wonderland.RenderWindow]],
 		fontManager = fontManager,
 		font = assert(font),
@@ -1092,4 +1116,107 @@ test.it("inherited brightness, clip, z and the caret all change what is reused",
 		local root = buildFrame(harness)
 		checkFrame(harness, root, "variant " .. frame)
 	end
+end)
+
+--- A box with a random selection of everything a node can draw or cut its children by.
+---@param rng QuadReuseRandom
+---@param depth number
+---@return wonderland.Element
+local function randomBox(rng, depth)
+	local style = sty():w(20 + random(rng, 200)):h(10 + random(rng, 120)):pad(random(rng, 6)):gap(random(rng, 4))
+	style = random(rng, 2) == 0 and style:row() or style:column()
+
+	if random(rng, 2) == 0 then style:bg(assert(COLORS[1 + random(rng, #COLORS)])) end
+	if random(rng, 3) == 0 then style:radius(random(rng, 40)) end
+	if random(rng, 5) == 0 then style:blur(1 + random(rng, 6)) end
+	if random(rng, 4) == 0 then style:z(random(rng, 9)) end
+	if random(rng, 6) == 0 then style:bright(0.5 + random(rng, 10) / 10) end
+	if random(rng, 6) == 0 then style:bar(8, 20, "#556077") end
+	if random(rng, 4) == 0 then style:image(20 + random(rng, 3)) end
+
+	local border = random(rng, 6)
+	if border == 0 then style:border(2, "#ff0000") end
+
+	if random(rng, 4) == 0 then
+		style:shadow(random(rng, 5) - 2, random(rng, 5), random(rng, 9), "#000000")
+	end
+
+	if random(rng, 4) == 0 then
+		style:offset(random(rng, 60) - 30, random(rng, 60) - 30)
+	end
+
+	local box = div():style(style)
+	local kind = random(rng, 8)
+
+	if kind == 0 then
+		box:scroll(random(rng, 50))
+	elseif kind == 1 then
+		box:canvas(function(canvas) canvas:rect(-3, 2, canvas.width, 9, "#ff8800", 3) end)
+	end
+
+	local children = {}
+
+	for at = 1, depth > 0 and random(rng, 4) or 0 do
+		children[at] = randomBox(rng, depth - 1)
+	end
+
+	if random(rng, 2) == 0 then
+		---@type Justify[]
+		local ways = { "start", "center", "end" }
+		local justify = assert(ways[1 + random(rng, 3)])
+
+		children[#children + 1] = line("Some text\nof two lines " .. random(rng, 20),
+			sty():w(40 + random(rng, 120)):justify(justify):fg("#e6e9f2"):blur(random(rng, 6) == 0 and 2 or 0))
+	end
+
+	return box:children(children)
+end
+
+test.it("every kind of box is drawn the same by the C walk", function()
+	local harness = newHarness()
+	local rng = { state = 0x5eed }
+
+	for frame = 1, 60 do
+		element.beginFrame()
+
+		local tree = div():style(sty():column():wrel(1):hrel(1)):children(randomBox(rng, 4), randomBox(rng, 4))
+		local root = harness.screen:fromElement(tree)
+
+		harness.screen:solve(harness.state.width, harness.state.height)
+		checkFrame(harness, root, "random tree " .. frame)
+	end
+end)
+
+test.it("a screen deeper and fuller than the C walk has room for is drawn whole", function()
+	local harness = newHarness()
+	local value = ("abcdefgh"):rep(12)
+
+	element.beginFrame()
+
+	local tree = line(value, sty():w(600):h(14):fg("#ffffff"))
+
+	-- A clip that is kept a hundred levels above what is cut by it, and text at every level.
+	for level = 1, 150 do
+		local box = div():style(sty():w(600 - level):h(390 - level):bg("#1b1e28"):radius(level == 100 and 30 or 0))
+
+		if level == 100 then box:scroll(3) end
+		tree = box:children(tree, line(value, sty():w(600):h(14):fg("#ffffff")))
+	end
+
+	local root = harness.screen:fromElement(tree)
+
+	harness.screen:solve(harness.state.width, harness.state.height)
+	checkFrame(harness, root, "deep tree")
+end)
+
+test.it("a space is no quad", function()
+	local harness = newHarness()
+
+	element.beginFrame()
+
+	local root = harness.screen:fromElement(line("a b  c", sty():w(60):h(14):fg("#ffffff")))
+
+	harness.screen:solve(harness.state.width, harness.state.height)
+	checkFrame(harness, root, "spaced line")
+	test.equal(harness.freshUI.batch.quads, 3)
 end)
