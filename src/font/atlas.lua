@@ -1,57 +1,15 @@
 -- Glyphs, drawn into the pictures a screen samples: one atlas per face and pixel height, packed
 -- when a character is first drawn rather than when the atlas is made, so any string an app hands
--- over is drawable.
---
--- A sheet is small and more of them are made as a face and a size come to need, rather than one
--- picture that grows: growing one would move every glyph already packed in it, and a line measured
--- against the old positions is drawn from the wrong place. Which sheet a glyph is in is written into
--- the glyph, so nothing is measured twice.
---
--- The side of a sheet comes from what is packed in it rather than from the size of the text: a face
--- draws glyphs no taller than its pixel height, so a sheet two glyphs across and two down is enough
--- room to start with, and an icon face that draws a dozen marks at sixty pixels keeps a sheet of 128
--- rather than reserving half a megabyte of picture it never fills. A glyph bigger than the sheet --
--- an emoji a fallback face draws, which is taller than the line -- grows the side for the sheets
--- made after it. What a sheet is, is a picture a glyph is sampled from and not a size the text is
--- drawn at: the same glyphs, packed into a sheet of another side, read the same.
-local ffi = require("ffi")
+-- over is drawable. The pictures are the screen's rather than the atlas's -- see
+-- `wonderland.font.sheets` -- and which one a glyph is in is written into the glyph.
 local reader = require("wonderland.font.reader")
+local Sheets = require("wonderland.font.sheets")
 local utf8 = require("utf8")
 
---- How many bytes a pixel of a sheet takes: one where the sheet is coverage only, which is what a
---- glyph of a shape is, and four where it is a picture's own colours.
-local COVERAGE_BYTES = 1
-local COLOUR_BYTES = 4
-
---- The smallest side a sheet is made at, which is room for a handful of small glyphs. A sheet this
---- small is sixteen kilobytes of coverage, so a face that draws one character costs that and no
---- more.
-local MIN_SIDE = 64
-
---- The side a sheet of a font at this pixel height starts at: room for two glyphs across and two
---- down, rounded up to the next power of two so that a sheet's rows are whole words of memory and a
---- shader can find a glyph in it by dividing by its side.
----@param pixelHeight number
----@return number
-local function sheetSide(pixelHeight)
-	local side = MIN_SIDE
-
-	while side < pixelHeight * 2 do
-		side = side * 2
-	end
-
-	return side
-end
-
--- How much ink one face and one size may pack, in pixels: sixteen 512 squares, which is every glyph
--- of a language the size of Japanese drawn at one size on one screen. A smaller sheet holds fewer
--- glyphs and takes more of them, so that the room a font has does not depend on the side of the sheet
--- it happens to pack into. Past the room a character is drawn as the advance it takes and no ink.
-local MAX_SHEET_PIXELS = 16 * 512 * 512
-
--- How much room is left around a glyph. Sampling is linear, so a glyph a fraction of a pixel off the
--- grid of its sheet would blend with its neighbour: the padding is what keeps that from reaching it.
-local PADDING = 1
+-- How much room the glyphs of one face and one size may take, in pixels: sixteen 512 squares, which is
+-- every glyph of a language the size of Japanese drawn at one size on one screen. Past the room a
+-- character is drawn as the advance it takes and no ink.
+local MAX_PIXELS = 16 * 512 * 512
 
 -- How many fractions of a pixel a glyph is kept at. A pen is fractional -- a shaper's advances are,
 -- and so is a line set against the right of its box -- and a glyph whose bitmap sits on the pixel it
@@ -76,20 +34,6 @@ local PHASES = 4
 ---@field top number # And from the baseline, downwards, in whole pixels
 ---@field colour boolean? # Whether the picture is its own colours rather than a shape to draw in one
 
---- One picture of packed glyphs, with room left in it.
----@class wonderland.font.Sheet
----@field image wonderland.Image
----@field texture number # 0 where there is no gpu to upload it to
----@field pixels ffi.ptr<ffi.uint8_t> # The sheet's own bytes, one or four a pixel, written in place
----@field channels number # One where the sheet is coverage only, four where it is a picture
----@field width number
----@field height number
----@field dirty boolean # Whether a glyph has been packed since it was last written
----@field colour boolean # Whether what it holds is a picture's own colours rather than coverage
----@field nextX number
----@field nextY number
----@field rowHeight number
-
 --- One face at one pixel height, and the glyphs of it that have been drawn.
 ---@class wonderland.font.Atlas
 ---@field face wonderland.font.Face
@@ -100,13 +44,8 @@ local PHASES = 4
 ---@field glyphs table<number, wonderland.font.Glyph>
 ---@field glyphIds table<number, wonderland.font.Glyph> # The same, by the glyph's own number
 ---@field phases number # How many fractions of a pixel a glyph is kept at: one where the reader cannot
----@field sheets wonderland.font.Sheet[]
----@field pictures TextureManager? # Where a packed sheet is put, where there is one
----@field size number # The side a sheet is made at now, which grows when a glyph needs more
----@field baseSize number # And the side it started at, restored when the atlases are given back
----@field usedPixels number # How much room sheets have taken, which is what the budget counts
----@field dirty boolean # Whether a sheet has been packed since the last flush
----@field coverageChannels number # One where coverage is packed in one channel, four where it is in alpha
+---@field sheets wonderland.font.Sheets # Where its glyphs are packed, with every other font's
+---@field usedPixels number # How much room its glyphs have taken, which is what the budget counts
 local Atlas = {}
 Atlas.__index = Atlas
 
@@ -117,13 +56,11 @@ Atlas.ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^
 
 ---@param face wonderland.font.Face
 ---@param pixelHeight number
----@param opts { pictures: TextureManager?, characters: string?, size: number? }?
+---@param opts { sheets: wonderland.font.Sheets?, characters: string? }?
 ---@return wonderland.font.Atlas
 function Atlas.new(face, pixelHeight, opts)
 	local ascent, descent = face:metrics(pixelHeight)
 	assert(ascent and descent)
-	local pictures = opts and opts.pictures
-	local size = (opts and opts.size) or sheetSide(pixelHeight)
 
 	---@type wonderland.font.Atlas
 	local atlas = setmetatable({
@@ -135,19 +72,8 @@ function Atlas.new(face, pixelHeight, opts)
 		glyphs = {},
 		glyphIds = {},
 		phases = reader.subpixel() and PHASES or 1,
-		sheets = {},
-		pictures = pictures,
-		size = size,
-		baseSize = size,
+		sheets = opts and opts.sheets or Sheets.new(),
 		usedPixels = 0,
-		-- Whether a sheet has been packed since the last flush. A frame with nothing new in the
-		-- font is most frames, and the flush then has no sheet to write: the walk of the sheets
-		-- is skipped rather than entered and left, which is a trace abort a frame -- see `flush`.
-		dirty = false,
-		-- A texture manager that draws coverage from one channel says so; one that does not --
-		-- the OpenGL backend, whose textures are all four channels -- keeps the coverage in the
-		-- alpha of a white sheet.
-		coverageChannels = pictures ~= nil and pictures.coverageChannels or COVERAGE_BYTES,
 	}, Atlas)
 
 	-- What an app said it would draw is baked now rather than on the first line that draws it,
@@ -164,7 +90,7 @@ function Atlas.new(face, pixelHeight, opts)
 end
 
 --- A face and a size, from a font file: what a test measuring lines with no screen draws with.
----@param config { pixelHeight: number?, characters: string?, size: number?, pictures: TextureManager? }?
+---@param config { pixelHeight: number?, characters: string?, sheets: wonderland.font.Sheets? }?
 ---@param path string
 ---@param index number?
 ---@return wonderland.font.Atlas? atlas
@@ -179,15 +105,14 @@ function Atlas.fromPath(config, path, index)
 	local opts = config or {}
 
 	return Atlas.new(face, opts.pixelHeight or 16, {
-		pictures = opts.pictures,
+		sheets = opts.sheets,
 		characters = opts.characters,
-		size = opts.size,
 	})
 end
 
 --- A face and a size, from the bytes of a font rather than a file: what an app that carries a face
 --- in a Lua module draws with when it has no screen.
----@param config { pixelHeight: number?, characters: string?, size: number?, pictures: TextureManager? }?
+---@param config { pixelHeight: number?, characters: string?, sheets: wonderland.font.Sheets? }?
 ---@param content string
 ---@param index number?
 ---@return wonderland.font.Atlas? atlas
@@ -202,9 +127,8 @@ function Atlas.fromBytes(config, content, index)
 	local opts = config or {}
 
 	return Atlas.new(face, opts.pixelHeight or 16, {
-		pictures = opts.pictures,
+		sheets = opts.sheets,
 		characters = opts.characters,
-		size = opts.size,
 	})
 end
 
@@ -212,136 +136,6 @@ end
 ---@return boolean
 function Atlas.isValid(content)
 	return reader.isValid(content)
-end
-
---- Moves a sheet's cursor past room for a glyph of this size, and answers whether it had that room.
---- The cursor is advanced only when the glyph fits, so a sheet that is too small for this one is
---- left where it was for the next glyph that does fit.
----@param sheet wonderland.font.Sheet
----@param width number
----@param height number
----@return boolean
-local function takeRoom(sheet, width, height)
-	if sheet.nextX + width + PADDING > sheet.width then
-		sheet.nextX = PADDING
-		sheet.nextY = sheet.nextY + sheet.rowHeight + PADDING
-		sheet.rowHeight = 0
-	end
-
-	if sheet.nextY + height + PADDING > sheet.height then
-		return false
-	end
-
-	sheet.rowHeight = math.max(sheet.rowHeight, height)
-
-	return true
-end
-
---- A sheet with room for a glyph of this size, or a new one: what a full sheet is, and what
---- running out of them is, are both answered here rather than by the caller.
----
---- A glyph bigger than the sheets this atlas makes grows the side the ones after it are made at.
---- Glyphs already packed keep the picture they were packed into: what a glyph records is where in
---- its own sheet it is, so a sheet of another side reads the same.
----@param width number
----@param height number
----@param colour boolean? # Whether the glyph is a picture rather than a shape
----@return wonderland.font.Sheet? sheet
-function Atlas:room(width, height, colour)
-	if width + PADDING * 2 > self.size or height + PADDING * 2 > self.size then
-		local needed = math.max(width, height) + PADDING * 2
-		local size = self.size
-
-		while size < needed do
-			size = size * 2
-		end
-
-		self.size = size
-	end
-
-	local wantColour = colour == true
-	local sheets = self.sheets
-
-	-- A sheet of one kind is not room for a glyph of the other: what holds a shape is white where
-	-- nothing is packed, and what holds a picture is nothing.
-	for index = #sheets, 1, -1 do
-		local sheet = sheets[index]
-
-		if sheet.colour == wantColour and takeRoom(sheet, width, height) then
-			return sheet
-		end
-	end
-
-	-- What is left of the room this face and size may pack, counted in pixels whatever the side of
-	-- the sheet it is packed into: a smaller sheet holds fewer glyphs and takes more of them.
-	local pixels = self.size * self.size
-
-	if self.usedPixels + pixels > MAX_SHEET_PIXELS then
-		return nil
-	end
-
-	local sheet = self:sheet(colour)
-
-	if not takeRoom(sheet, width, height) then
-		return nil
-	end
-
-	return sheet
-end
-
---- Makes one more sheet.
----
---- A sheet of a shape holds coverage: one byte a pixel where the texture manager can sample one
---- channel, so a sheet is a quarter of the memory a white picture with the coverage in its alpha
---- would be and the shader reads the same value out of it. Where the backend has only four channel
---- pictures the sheet is white everywhere and the coverage is its alpha; either way what is drawn is
---- the text colour where there is ink and nothing where there is not. A glyph a font draws as a
---- picture of its own -- an emoji -- goes in a sheet of the other kind: nothing where there is no
---- ink and the picture's own colours where there is. The two kinds cannot share a sheet.
----@param colour boolean? # Whether the sheet is for pictures rather than for shapes
----@return wonderland.font.Sheet
-function Atlas:sheet(colour)
-	local size = self.size
-	local isColour = colour == true
-	local channels = isColour and COLOUR_BYTES or self.coverageChannels
-	local pixels = ffi.new("uint8_t[?]", size * size * channels)
-
-	if not isColour and channels == COLOUR_BYTES then
-		-- What the shader multiplies by the text colour is white, so the sheet is white everywhere
-		-- and the alpha is what says where there is ink: a pixel with no ink is not drawn at all.
-		local white = ffi.new("uint8_t[?]", size * 4)
-
-		for index = 0, size - 1 do
-			white[index * 4], white[index * 4 + 1], white[index * 4 + 2] = 255, 255, 255
-		end
-
-		for row = 0, size - 1 do
-			ffi.copy(pixels + row * size * 4, white, size * 4)
-		end
-	end
-
-	---@type wonderland.Image
-	local image = { width = size, height = size, channels = channels, pixels = pixels }
-
-	---@type wonderland.font.Sheet
-	local sheet = {
-		image = image,
-		texture = self.pictures ~= nil and self.pictures:upload(image) or 0,
-		pixels = pixels,
-		channels = channels,
-		width = size,
-		height = size,
-		dirty = false,
-		colour = isColour,
-		nextX = PADDING,
-		nextY = PADDING,
-		rowHeight = 0,
-	}
-
-	self.usedPixels = self.usedPixels + size * size
-	self.sheets[#self.sheets + 1] = sheet
-
-	return sheet
 end
 
 --- Whether this face draws the character at all.
@@ -443,7 +237,9 @@ end
 ---@return wonderland.font.Glyph
 function Atlas:pack(ink, advance)
 	local pixels = ink.pixels
-	local sheet = ink.width > 0 and ink.height > 0 and self:room(ink.width, ink.height, ink.colour) or nil
+	local width, height = ink.width, ink.height
+	local area = Sheets.area(width, height)
+	local fits = width > 0 and height > 0 and self.usedPixels + area <= MAX_PIXELS
 
 	---@type wonderland.font.Glyph
 	local glyph = {
@@ -462,10 +258,11 @@ function Atlas:pack(ink, advance)
 		colour = ink.colour or nil,
 	}
 
-	if sheet ~= nil then
+	if fits then
 		pixels = assert(pixels)
-		local x, y = sheet.nextX, sheet.nextY
-		local width, height = ink.width, ink.height
+		self.usedPixels = self.usedPixels + area
+
+		local sheet, x, y = self.sheets:room(width, height, ink.colour == true)
 
 		-- A shape writes the sheet's coverage channel: one byte a pixel, or the alpha of a white
 		-- picture where the backend has only four channel textures.
@@ -495,7 +292,7 @@ function Atlas:pack(ink, advance)
 					end
 				end
 			end
-		elseif sheet.channels == COVERAGE_BYTES then
+		elseif sheet.channels == 1 then
 			for row = 0, height - 1 do
 				local from = pixels + row * width
 				local into = sheet.pixels + (y + row) * sheet.width + x
@@ -514,10 +311,6 @@ function Atlas:pack(ink, advance)
 				end
 			end
 		end
-
-		sheet.nextX = sheet.nextX + width + PADDING
-		sheet.dirty = true
-		self.dirty = true
 
 		glyph.texture = sheet.texture
 		glyph.x, glyph.y, glyph.width, glyph.height = x, y, width, height
@@ -541,84 +334,13 @@ function Atlas:getCharUVs(char)
 	return self:glyph(codepoint)
 end
 
---- What has been packed since the last frame, written into the pictures the screen samples. A
---- sheet is written whole because a texture is written in bands here, and a patch of one is not
---- what that call takes: a sheet that gained a glyph is one small copy of itself, on the frame
---- after the glyph was packed and no frame at all after it. A sheet is small enough that writing
---- it whole is cheaper than tracking which rows of it a glyph landed in.
----
---- The frame has one sheet almost every time, and that sheet is written without a loop: a loop
---- here is entered from the frame's recording and left again on the first sheet, which is the
---- "leaving loop in root trace" that ends the recording of every frame. More than one sheet is
---- rare enough to keep its loop in `flushRest`.
----@param sheets wonderland.font.Sheet[]
----@param pictures TextureManager
-local function flushRest(sheets, pictures)
-	for index = 2, #sheets do
-		local sheet = sheets[index]
-
-		if sheet.dirty then
-			pictures:writeLayer(sheet.texture, sheet.image)
-			sheet.dirty = false
-		end
-	end
-end
-
-function Atlas:flush()
-	local pictures = self.pictures
-
-	if pictures == nil then
-		return
-	end
-
-	if not self.dirty then
-		return
-	end
-
-	local sheets = self.sheets
-	local first = sheets[1]
-
-	if first == nil then
-		self.dirty = false
-
-		return
-	end
-
-	if first.dirty then
-		pictures:writeLayer(first.texture, first.image)
-		first.dirty = false
-	end
-
-	if #sheets > 1 then
-		flushRest(sheets, pictures)
-	end
-
-	self.dirty = false
-end
-
---- Gives the pictures back, and everything packed into them. What is kept is the face and the
---- size, so a line drawn again packs into a new sheet of the same side rather than reading a font
---- file again: the caller rebuilds the atlas with `Atlas.new` from the same face.
+--- Forgets everything packed: what is kept is the face and the size, so a line drawn again packs its
+--- glyphs afresh rather than reading a font file again.
 function Atlas:release()
-	local pictures = self.pictures
-
-	if pictures ~= nil then
-		for index = 1, #self.sheets do
-			local sheet = self.sheets[index]
-
-			if sheet.texture ~= 0 then
-				pictures:release({ slot = sheet.texture })
-				sheet.texture = 0
-			end
-		end
-	end
-
-	self.sheets = {}
-	self.dirty = false
+	self.sheets:forget(self.usedPixels)
 	self.glyphs = {}
 	self.glyphIds = {}
 	self.usedPixels = 0
-	self.size = self.baseSize
 end
 
 return Atlas

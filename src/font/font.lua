@@ -141,8 +141,6 @@ end
 ---@field recentAt number?
 ---@field pieces wonderland.font.Piece[] # Where a line is cut into what one face draws of it
 ---@field piecesAt number # How many of them the line being measured came to
----@field pictures TextureManager? # Where a sheet is put, kept to make one again after a release
----@field baseSize number # The side a sheet started at
 ---@field characters string? # What the atlas was told to bake when it was made
 ---@field lastUsed number # The frame this font was last asked to measure something in
 ---@field used boolean? # Whether it has been asked since the last frame was flushed
@@ -180,10 +178,6 @@ function Font.new(primary, opts)
 	pending = {},
 	pieces = {},
 	piecesAt = 0,
-	-- What an atlas is made from again when the font's pictures are given back after a long idle:
-	-- the face, the side its sheets start at, what it bakes and where its pictures are put.
-	pictures = primary.pictures,
-	baseSize = primary.baseSize,
 	characters = opts.spec and opts.spec.characters or nil,
 	pendingSources = {},
 	lastUsed = 0,
@@ -258,7 +252,7 @@ function Font:atlasAfter(codepoint)
 
 		if face ~= nil then
 			local atlas = Atlas.new(face, matchedHeight(first, face), {
-				pictures = first.pictures,
+				sheets = first.sheets,
 			})
 
 			atlases[#atlases + 1] = atlas
@@ -690,10 +684,9 @@ function Font:getRun(text, maxWidth)
 	return run
 end
 
---- Gives the font's pictures back, and everything measured into them: the sheets and their textures,
---- the glyphs packed in them, and the lines measured against those glyphs. What is left is the face
---- and the size, so a screen that draws in this font again packs it afresh rather than reading a
---- font file again.
+--- Gives back what the font packed, and everything measured into it: its glyphs and the lines measured
+--- against them. What is left is the face and the size, so a screen that draws in this font again packs
+--- it afresh rather than reading a font file again.
 function Font:releaseAtlases()
 	local atlases = self.atlases
 	local primary = atlases[1]
@@ -703,12 +696,7 @@ function Font:releaseAtlases()
 		atlases[index]:release()
 	end
 
-	self.atlases = {
-		Atlas.new(primary.face, self.pixelHeight, {
-			pictures = self.pictures,
-			size = self.baseSize,
-		}),
-	}
+	self.atlases = { primary }
 
 	-- The fallbacks are read as they are needed again: what was read for this chain is given back
 	-- with the pictures, and a line that needs one reads it once more.
@@ -727,52 +715,24 @@ function Font:releaseAtlases()
 	self.piecesAt = 0
 end
 
---- The rest of a chain's atlases, flushed: a chain has one face almost every time, and that one
---- is flushed without a loop by its caller. The loop lives here so a loop is not entered from the
---- frame's recording -- see `Atlas:flush` and `flushRest` there.
----@param atlases wonderland.font.Atlas[]
-local function flushRest(atlases)
-	for index = 2, #atlases do
-		atlases[index]:flush()
-	end
-end
-
---- What has been packed since the last frame, put into the pictures the screen samples, and the
---- pictures of a font that no screen has drawn in for a while given back.
+--- Gives back what a font packed that no screen has drawn in for a while.
 ---
 --- `frame` is the manager's count of the frames it has flushed, and `unusedFor` how many of them a
---- font may go without a line measured in it before its pictures are given back: a session that
---- asks for a size once pays for it while it shows it, and not for the rest of the day. Without a
---- frame, which is a test asking what a font packed, nothing is given back.
----@param frame number?
----@param unusedFor number?
-function Font:flush(frame, unusedFor)
-	if frame ~= nil then
-		if self.used then
-			self.used = false
-			self.lastUsed = frame
-		elseif frame - self.lastUsed > assert(unusedFor) then
-			-- A font that has nothing packed is already as small as a release would make it: what
-			-- it is asked for is the frame it is given back, not one every time it is idle.
-			local firstAtlas = self.atlases[1]
-			if firstAtlas == nil then error("a font has no primary atlas") end
-			if #self.atlases > 1 or #firstAtlas.sheets > 0 or self.runCount > 0 then
-				self:releaseAtlases()
-			end
-
-			self.lastUsed = frame
+--- font may go without a line measured in it before that: a session that asks for a size once pays
+--- for it while it shows it, and not for the rest of the day.
+---@param frame number
+---@param unusedFor number
+function Font:age(frame, unusedFor)
+	if self.used then
+		self.used = false
+		self.lastUsed = frame
+	elseif frame - self.lastUsed > unusedFor then
+		-- A font that has nothing measured is already as small as a release would make it.
+		if self.runCount > 0 then
+			self:releaseAtlases()
 		end
-	end
 
-	local atlases = self.atlases
-	local first = atlases[1]
-
-	if first ~= nil then
-		first:flush()
-	end
-
-	if #atlases > 1 then
-		flushRest(atlases)
+		self.lastUsed = frame
 	end
 end
 

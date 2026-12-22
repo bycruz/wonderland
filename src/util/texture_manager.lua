@@ -74,7 +74,7 @@ local slotEntry = ffi.new("float[4]")
 
 -- The descriptor a picture is written with, likewise kept: a band is copied into staging before
 -- `writeTexture` returns, and a table a band is one the collector would have to take back.
-local layerWrite = { layer = 0, width = 0, height = 0, bytesPerRow = 0, rowLength = 0 }
+local layerWrite = { layer = 0, y = 0, width = 0, height = 0, offset = 0, bytesPerRow = 0, rowLength = 0 }
 
 -- How large a texture may be, a side. Vulkan's own floor is 4096 and OpenGL's is 1024, and every
 -- driver this runs on is well past both, so a picture bigger than this is refused by name rather
@@ -129,6 +129,8 @@ local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
 ---@field uploadPixels number # Pixels one upload may hold: the bands a picture is split into
 ---@field pendingSlots number[] # Slots written since the last frame was drawn, parallel to pendingImages
 ---@field pendingImages wonderland.Image[] # And the pictures written into them
+---@field pendingFrom number[] # The first row of each that is written
+---@field pendingRows number[] # And how many of them are
 ---@field stage ffi.ptr<ffi.uint8_t>? # The buffer a band is staged in, kept: a gif has one per frame
 ---@field stagePixels number # How much of a band it holds
 ---@field whiteTexture Texture # The picture a box with no picture of its own is drawn with
@@ -164,6 +166,8 @@ function TextureManager.new(device, opts)
 		uploadPixels = (opts and opts.uploadPixels) or DEFAULT_UPLOAD_PIXELS,
 		pendingSlots = {},
 		pendingImages = {},
+		pendingFrom = {},
+		pendingRows = {},
 		stagePixels = 0,
 		slots = {},
 		slotCount = 0,
@@ -454,13 +458,14 @@ end
 ---@param width number
 ---@param height number
 ---@param layers number
+---@param channels number? # One for layers of coverage, four for ones of colours, which is the default
 ---@return number # The texture's place in `textures`
-function TextureManager:uploadLayers(width, height, layers)
+function TextureManager:uploadLayers(width, height, layers, channels)
 	assert(width > 0 and height > 0 and width <= MAX_SIZE and height <= MAX_SIZE, string.format(
 		"A %dx%d picture is larger than the %d pixels a side this renderer uploads a texture of.",
 		width, height, MAX_SIZE))
 
-	return self:createTexture(width, height, layers)
+	return self:createTexture(width, height, layers, channels == 1 and "r8unorm" or "rgba8unorm", channels)
 end
 
 --- What a picture drawn from a texture of layers is: the layer it starts at, and how many of them
@@ -556,7 +561,7 @@ function TextureManager:release(surface)
 	if metadata == nil then return end
 	local at = metadata.texture
 
-	if at == nil or self.textures[at] == nil or metadata.missing then
+	if metadata.missing then
 		return
 	end
 
@@ -564,14 +569,20 @@ function TextureManager:release(surface)
 	-- driver that notices, a lost device. Covers are released while a page changes, which is
 	-- exactly when the previous frame may still be in flight: hood holds each of these handles
 	-- until the submissions that could read it have finished, so nothing is waited for here.
-	self.textures[at].bindGroup:destroy()
-	self.textures[at].view:destroy()
+	--
+	-- A texture of several pictures goes with the first of them: they are given back together.
+	local texture = self.textures[at]
 
-	if self.textures[at].owned then
-		self.textures[at].texture:destroy()
+	if texture ~= nil then
+		texture.bindGroup:destroy()
+		texture.view:destroy()
+
+		if texture.owned then
+			texture.texture:destroy()
+		end
+
+		self.textures[at] = nil
 	end
-
-	self.textures[at] = nil
 
 	-- The slot stays, naming the picture that says a picture is missing: a quad of a frame the
 	-- screen still has may name it, and one that reads a slot that is not there is one the shader
@@ -608,6 +619,15 @@ end
 ---@param slot number
 ---@param image wonderland.Image
 function TextureManager:writeLayer(slot, image)
+	self:writeRows(slot, image, 0, image.height)
+end
+
+--- Some of the rows of a picture, written the same way: what a sheet of glyphs that gained one is.
+---@param slot number
+---@param image wonderland.Image # The whole of the picture, whatever is written of it
+---@param from number # The first row that is written
+---@param rows number
+function TextureManager:writeRows(slot, image, from, rows)
 	local metadata = assert(self.slots[slot])
 
 	if image.width ~= metadata.width or image.height ~= metadata.height then
@@ -624,6 +644,46 @@ function TextureManager:writeLayer(slot, image)
 
 	slots[#slots + 1] = slot
 	images[#images + 1] = image
+	self.pendingFrom[#slots], self.pendingRows[#slots] = from, rows
+end
+
+--- Records some of a picture's rows into the frame, a copy for each of the bands they are in.
+---@param encoder hood.CommandEncoder
+---@param layer TextureManager.Texture
+---@param metadata TextureManager.Slot
+---@param image wonderland.Image
+---@param from number
+---@param rows number
+local function recordRows(encoder, layer, metadata, image, from, rows)
+	local width, channels = image.width, layer.channels
+
+	-- A row is named in bytes, and a copy into an image names a row length in texels: a
+	-- picture of coverage has one byte a pixel, so its rows are read at their own stride
+	-- rather than at four bytes a pixel. A sheet is a power of two a side, so its rows are
+	-- whole words and carry no padding.
+	local bytesPerRow = width * channels
+
+	if bytesPerRow % 4 ~= 0 then
+		assert(false, string.format("A %d pixel row of %d channels is not a whole number of words", width,
+			channels))
+	end
+
+	local bandRows = math.floor(metadata.height / metadata.scale + 0.5)
+	local last = from + rows
+
+	while from < last do
+		local band = math.floor(from / bandRows)
+		local y = from - band * bandRows
+		local count = math.min(bandRows - y, last - from)
+
+		layerWrite.layer, layerWrite.y = metadata.base + band, y
+		layerWrite.width, layerWrite.height = width, count
+		layerWrite.offset, layerWrite.bytesPerRow = from * bytesPerRow, bytesPerRow
+		layerWrite.rowLength = width
+
+		encoder:writeTexture(layer.texture, layerWrite, image.pixels)
+		from = from + count
+	end
 end
 
 --- Records the pictures written since the last frame into the frame about to be drawn: the copy is
@@ -642,26 +702,13 @@ function TextureManager:flush(encoder)
 		if slot == nil or image == nil then error("a pending texture upload is missing") end
 
 		local metadata = assert(self.slots[slot])
-		local layer = assert(self.textures[metadata.texture])
-		local width = assert(image.width)
-		local channels = assert(layer.channels)
 
-		-- A row is named in bytes, and a copy into an image names a row length in texels: a
-		-- picture of coverage has one byte a pixel, so its rows are read at their own stride
-		-- rather than at four bytes a pixel. A sheet is a power of two a side, so its rows are
-		-- whole words and carry no padding.
-		local bytesPerRow = width * channels
-
-		if bytesPerRow % 4 ~= 0 then
-			assert(false, string.format("A %d pixel row of %d channels is not a whole number of words", width,
-				channels))
+		-- A picture given back before the frame that would have shown it is not written: its slot
+		-- names the one that says a picture is missing.
+		if not metadata.missing then
+			recordRows(encoder, assert(self.textures[metadata.texture]), metadata, image,
+				assert(self.pendingFrom[index]), assert(self.pendingRows[index]))
 		end
-
-		layerWrite.layer, layerWrite.width = metadata.base, width
-		layerWrite.height, layerWrite.bytesPerRow = image.height, bytesPerRow
-		layerWrite.rowLength = width
-
-		encoder:writeTexture(layer.texture, layerWrite, assert(image.pixels))
 
 		slots[index], images[index] = nil, nil
 	end

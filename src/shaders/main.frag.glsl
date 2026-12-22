@@ -90,12 +90,24 @@ vec4 fetch(vec2 uv, vec4 band) {
 
     float down = uv.y * band.y;
 
+    vec2 at = vec2(uv.x, fract(down));
+
     #ifdef VULKAN
-    vec4 texel = texture(sampler2DArray(uTexture, uSampler),
-        vec3(uv.x, fract(down), min(band.x + floor(down), band.z)));
+    #define PICTURE sampler2DArray(uTexture, uSampler)
     #else
-    vec4 texel = texture(uTexture, vec3(uv.x, fract(down), min(band.x + floor(down), band.z)));
+    #define PICTURE uTexture
     #endif
+
+    // A glyph is drawn a texel to a pixel, so what a pixel of it is is one texel of the sheet: read
+    // from the middle of it. Where it is in the sheet comes to the shader as 65535ths, which is a
+    // little off the middle in a big one, and a sample that is blends in some of the texel beside it
+    // -- which the correction for gamma turns into a halo.
+    if (own > 1.5 && blur <= 0.0) {
+        vec2 size = vec2(textureSize(PICTURE, 0).xy);
+        at = (floor(at * size) + 0.5) / size;
+    }
+
+    vec4 texel = texture(PICTURE, vec3(at, min(band.x + floor(down), band.z)));
 
     // A sheet of coverage is one channel, which the sampler reads as that value with nothing in
     // the others and one in the alpha. It is read here as the white picture with the coverage in

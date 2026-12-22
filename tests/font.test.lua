@@ -9,6 +9,7 @@
 local ffi = require("ffi")
 local test = require("lde-test")
 local Atlas = require("wonderland.font.atlas")
+local Sheets = require("wonderland.font.sheets")
 local Font = require("wonderland.font.font")
 local FontManager = require("wonderland.util.font_manager")
 local Registry = require("wonderland.font.registry")
@@ -271,14 +272,14 @@ end)
 test.it("packs a glyph the first time it is asked for", function()
 	local atlas = Atlas.new(aFaceOf({ 0x41 }, 8), 16)
 
-	test.equal(#atlas.sheets, 0, "an atlas with nothing baked in it has no picture yet")
+	test.equal(#atlas.sheets.textures, 0, "an atlas with nothing baked in it has no picture yet")
 
 	local glyph = atlas:glyph(0x41)
 
 	test.equal(glyph.width, 2, "the ink of the character")
 	test.equal(glyph.height, 2)
 	test.equal(glyph.advance, 8, "and how far the pen moves for it")
-	test.equal(#atlas.sheets, 1, "the picture is made when a glyph is packed into it")
+	test.equal(#atlas.sheets.textures, 1, "the picture is made when a glyph is packed into it")
 	test.truthy(glyph.u0 >= 0 and glyph.u1 <= 1, "the texture coordinates stay in range")
 	test.equal(atlas:glyph(0x41), glyph, "and the glyph is packed once")
 end)
@@ -288,7 +289,7 @@ test.it("bakes the characters it was made with, and packs the rest as they are d
 
 	local baked = atlas.phases
 
-	test.equal(#atlas.sheets, 1, "what an app said it draws is baked now")
+	test.equal(#atlas.sheets.textures, 1, "what an app said it draws is baked now")
 	test.truthy(atlas.glyphs[0x41 * baked] ~= nil and atlas.glyphs[0x42 * baked] ~= nil)
 	test.equal(atlas.glyphs[0x43 * baked], nil, "and everything else waits")
 
@@ -304,22 +305,22 @@ test.it("makes another picture when one fills up", function()
 		codepoints[#codepoints + 1] = codepoint
 	end
 
-	local atlas = Atlas.new(aFaceOf(codepoints, 8), 16, { size = 32 })
+	local atlas = Atlas.new(aFaceOf(codepoints, 8), 16, { sheets = Sheets.new(nil, 32) })
 
 	for _, codepoint in ipairs(codepoints) do
 		atlas:glyph(codepoint)
 	end
 
-	test.greater(#atlas.sheets, 1, "a sheet that is full is added to rather than grown")
-	test.truthy(#atlas.sheets <= 16, "and there is an end to how many a face and size may come to")
+	test.greater(#atlas.sheets.textures, 1, "a sheet that is full is added to rather than grown")
+	test.truthy(#atlas.sheets.textures <= 16, "and no more of them than the glyphs need")
 end)
 
 test.it("grows the picture for a character taller than it", function()
-	local atlas = Atlas.new(aFace({ [0x41] = true }, 8, 40), 16, { size = 16 })
+	local atlas = Atlas.new(aFace({ [0x41] = true }, 8, 40), 16, { sheets = Sheets.new(nil, 16) })
 	local glyph = atlas:glyph(0x41)
 
 	test.greater(glyph.width, 0, "the glyph bigger than the sheet it started with is packed")
-	test.equal(itemAt(atlas.sheets, 1).width, 64, "in a sheet grown to hold it")
+	test.equal(assert(atlas.sheets.coverage).width, 128, "in a sheet grown to hold it")
 	test.equal(glyph.advance, 8, "and the line still flows")
 end)
 
@@ -587,8 +588,7 @@ test.skipIf(fontPath == nil)("packs a glyph of a real font, and draws it", funct
 	test.greater(glyph.width, 0, "the ink of a letter is real")
 	test.greater(glyph.height, 0)
 	test.greater(glyph.advance, 0, "and moves the pen along")
-	local sheet = itemAt(atlas.sheets, 1)
-	test.equal(sheet.image.width, 64, "in a picture two glyphs across and two down, not a screenful")
+	local sheet = assert(atlas.sheets.coverage)
 	test.equal(sheet.image.channels, 1, "with the coverage in one channel")
 end)
 
@@ -679,7 +679,7 @@ test.skipIf(emojiPath == nil)("packs an emoji a font draws as a picture of its o
 	-- What is packed of a picture is how bright it is where it is drawn -- a sheet holds one
 	-- channel and it is multiplied by the text's colour -- so what a picture comes to is a range of
 	-- brightness rather than one value: a square with a check on it is not a square.
-	local sheet = itemAt(atlas.sheets, 1)
+	local sheet = assert(atlas.sheets.colours)
 	local most, least = 0, 255
 
 	for row = 0, glyph.height - 1 do
@@ -740,4 +740,93 @@ test.skipIf(not drawsArabic)("draws a line of arabic as the letters it is writte
 	test.equal(pair.count, 2, "two letters of a word are two glyphs")
 	test.equal(itemAt(pair.glyphs, pairLine.first).cluster, 2, "drawn from the second of them first")
 	test.equal(itemAt(pair.glyphs, pairLine.first + 1).cluster, 0, "and the first of them last")
+end)
+
+--- A texture manager with no gpu under it, which keeps what it was asked to write.
+---@return TextureManager pictures
+---@return { slot: number, from: number, rows: number }[] writes
+---@return number[] released
+local function heldPictures()
+	local count, writes, released = 0, {}, {}
+	local pictures = {
+		coverageChannels = 1,
+		uploadLayers = function() return 0 end,
+		createSlot = function()
+			count = count + 1
+			return count
+		end,
+		---@param slot number
+		---@param from number
+		---@param rows number
+		writeRows = function(_, slot, _, from, rows)
+			writes[#writes + 1] = { slot = slot, from = from, rows = rows }
+		end,
+		---@param surface { slot: number }
+		release = function(_, surface) released[#released + 1] = surface.slot end,
+	}
+
+	return pictures --[[@as TextureManager]], writes, released
+end
+
+test.it("packs the glyphs of every font into one picture, and writes the rows that gained one", function()
+	local pictures, writes = heldPictures()
+	local sheets = Sheets.new(pictures)
+	local small = Atlas.new(aFaceOf({ 0x41, 0x42 }, 8), 16, { sheets = sheets })
+	local large = Atlas.new(aFaceOf({ 0x41, 0x42 }, 8), 40, { sheets = sheets })
+	local first = small:glyph(0x41)
+
+	test.equal(large:glyph(0x41).texture, first.texture, "so a line in one and a line in the other are one draw call")
+	test.equal(#writes, 1, "a new sheet is written whole, with nothing in it")
+	sheets:flush()
+	test.equal(#writes, 2)
+	test.less(assert(writes[2]).rows, 16, "the picture is not written whole for a glyph")
+
+	sheets:flush()
+	test.equal(#writes, 2, "and not at all where nothing was packed")
+
+	large:glyph(0x42)
+	sheets:flush()
+	test.equal(#writes, 3)
+	test.equal(assert(writes[3]).from, first.y, "a glyph beside the last one is in the same rows")
+end)
+
+test.it("packs what is still drawn again once most of the sheets is forgotten glyphs", function()
+	local pictures, _, released = heldPictures()
+	local manager = FontManager.new(pictures, {
+		path = function() return nil end,
+		fallbacks = function() return {} end,
+		default = function() return nil end,
+	})
+	local name = "compact-" .. assert(tostring({}):match("0x%x+"))
+
+	aShapedReader(aFace({ [0x41] = true }, 10, 200), mirrored)
+	embedded.register(name, "font bytes")
+
+	---@param pixelHeight number
+	---@return wonderland.font.Font
+	local function font(pixelHeight)
+		return assert(manager:resolve({ family = name, pixelHeight = pixelHeight }))
+	end
+
+	local kept = font(16)
+
+	kept:getRun("A")
+
+	-- Sizes a screen draws once and leaves: each takes the room of a glyph and gives it back.
+	for size = 20, 40 do
+		font(size):getRun("A")
+		font(size):releaseAtlases()
+		manager:compact()
+
+		test.truthy(#manager.sheets.textures <= 4, "the sheets do not grow with every size there ever was")
+	end
+
+	test.greater(#released, 0, "what held the forgotten glyphs was given back")
+
+	local run = kept:getRun("A")
+	local texture = itemAt(run.glyphs, 0).texture
+
+	for index = 1, #released do
+		test.truthy(texture ~= released[index], "and what is drawn is in none of the pictures that were")
+	end
 end)

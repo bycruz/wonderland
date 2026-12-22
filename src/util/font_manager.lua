@@ -15,6 +15,7 @@
 local Font = require("wonderland.font.font")
 local reader = require("wonderland.font.reader")
 local Atlas = require("wonderland.font.atlas")
+local Sheets = require("wonderland.font.sheets")
 local Registry = require("wonderland.font.registry")
 local embedded = require("wonderland.font.embedded")
 
@@ -87,7 +88,7 @@ end
 ---@field default fun(self: FontManager.Registry): string?, number?
 
 ---@class FontManager
----@field textureManager TextureManager?
+---@field sheets wonderland.font.Sheets # What every font packs its glyphs into
 ---@field registry FontManager.Registry
 ---@field fonts wonderland.font.Font[] # By the number an element holds, from one
 ---@field defaultFont wonderland.font.Font?
@@ -123,7 +124,7 @@ end
 ---@return FontManager
 function FontManager.new(textureManager, registry)
 	return setmetatable({
-		textureManager = textureManager,
+		sheets = Sheets.new(textureManager),
 		registry = registry or registryOf(),
 		fonts = {},
 		byKey = {},
@@ -296,7 +297,7 @@ function FontManager:resolve(spec)
 
 	local pixelHeight = spec.pixelHeight or DEFAULT_PIXEL_HEIGHT
 	local primary = Atlas.new(face, pixelHeight, {
-		pictures = self.textureManager,
+		sheets = self.sheets,
 		characters = spec.characters,
 	})
 
@@ -389,18 +390,19 @@ end
 --- What has been packed since the last frame, put into the pictures the screen samples: a glyph
 --- an app's text needed is in the frame that follows the one it was measured in.
 ---
---- The same walk gives back the pictures of a font that no screen has drawn in for a while: a
---- session that visits many pages of many sizes does not keep every atlas it ever made, and the
---- fonts themselves stay so that a style that names one still resolves to the number it held.
+--- A font that no screen has drawn in for a while gives back its glyphs and its lines here: a session
+--- that visits many pages of many sizes does not keep all it ever measured, and the fonts themselves
+--- stay so that a style that names one still resolves to the number it held.
 ---
 --- A font is marked used where a line is measured in it, and lines are measured only when a screen
 --- is built. A frame that only repaints -- a meter, a playhead -- draws the glyphs the last build
---- placed without measuring anything, so it is not a frame any font went without: counting it
---- gave back the atlases of every font on screen after a few hundred repaints, and the quads
---- already drawn from them came out as solid boxes. Only frames that measured something age.
+--- placed without measuring anything, so it is not a frame any font went without. Only frames that
+--- measured something age.
 function FontManager:flush()
 	local fonts = self.fonts
 	local measured = false
+
+	self.sheets:flush()
 
 	for index = 1, #fonts do
 		if fonts[index].used then
@@ -410,10 +412,6 @@ function FontManager:flush()
 	end
 
 	if not measured then
-		for index = 1, #fonts do
-			fonts[index]:flush()
-		end
-
 		return
 	end
 
@@ -421,8 +419,23 @@ function FontManager:flush()
 	self.frame = frame
 
 	for index = 1, #fonts do
-		fonts[index]:flush(frame, UNUSED_FRAMES)
+		fonts[index]:age(frame, UNUSED_FRAMES)
 	end
+end
+
+--- Packs what is still drawn into new sheets once most of the ones there are is glyphs that were
+--- given back. Every font forgets what it packed and measured, so this is asked before a screen is
+--- measured and at no other time: what the frame before it drew is not drawn again.
+function FontManager:compact()
+	if not self.sheets:wasteful() then
+		return
+	end
+
+	for index = 1, #self.fonts do
+		self.fonts[index]:releaseAtlases()
+	end
+
+	self.sheets:release()
 end
 
 return FontManager

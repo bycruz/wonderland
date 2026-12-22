@@ -197,6 +197,12 @@ end
 ---@param inherited wonderland.font.Font? # What the elements above this one are drawn with
 ---@return wonderland.Element
 function Text:measure(element, inherited)
+	local shared = self.renderPlugin.sharedResources
+
+	if shared ~= nil then
+		shared.fontManager:compact()
+	end
+
 	local entries = Text.collect(element, nativeTexts ~= nil)
 
 	if entries < 0 then
@@ -205,8 +211,6 @@ function Text:measure(element, inherited)
 			.. "for -- one kept from an earlier frame points at whatever the slot it is in holds now",
 			0)
 	end
-
-	local sharedResources = self.renderPlugin.sharedResources
 
 	for at = 1, entries do
 		local measured = pointers[entryElement[at - 1]]
@@ -225,7 +229,7 @@ function Text:measure(element, inherited)
 		if bit.band(base.flags, TYPOGRAPHY) ~= 0 then
 			font = self:fontFor(measured.baseStyle, base, font)
 		elseif base.font ~= 0 then
-			local wired = assert(sharedResources).fontManager:get(base.font)
+			local wired = assert(shared).fontManager:get(base.font)
 
 			if wired ~= nil then
 				font = wired
@@ -242,7 +246,7 @@ function Text:measure(element, inherited)
 		local sized = bit.band(measured.flags, SIZED) == SIZED
 
 		if line ~= nil or sized then
-			local drawing = font or assert(sharedResources).fontManager:getDefault()
+			local drawing = font or assert(shared).fontManager:getDefault()
 
 			assert(drawing,
 				"No font to draw text with: load one and make it the default, or name one in a style")

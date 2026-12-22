@@ -705,16 +705,28 @@ local function drawRuns(self, ctx, encoder, frame)
 	local runs = assert(ctx.quadRuns)
 	local count = ctx.runCount
 
-	for run = 0, count - 1 do
-		local at = run * QuadBatch.RUN_NUMBERS
-		local texture = runs[at + QuadBatch.RUN_TEXTURE]
-		local first = runs[at + QuadBatch.RUN_FIRST]
-		-- Where this run ends: the quad the next one starts at, or the end of the frame.
-		local after = run + 1 < count and runs[at + QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST] or ctx.quads
+	local instances = assert(frame.instance)
+	---@type hood.BindGroup?
+	local group = manager:bindGroup(runs[QuadBatch.RUN_TEXTURE])
+	local first = 0
 
-		encoder:setBindGroup(0, manager:bindGroup(texture))
-		encoder:setVertexBuffer(1, assert(frame.instance), first * QuadBatch.INSTANCE_SIZE)
-		encoder:drawIndexed(6, after - first, 0, 0, 0)
+	for run = 1, count do
+		-- Where the next run starts and what it is drawn with, or the end of the frame.
+		local at = run * QuadBatch.RUN_NUMBERS
+		local after, following = ctx.quads, nil
+
+		if run < count then
+			after, following = runs[at + QuadBatch.RUN_FIRST], manager:bindGroup(runs[at + QuadBatch.RUN_TEXTURE])
+		end
+
+		-- Two pictures that are layers of one texture are drawn with one bind group, so the run after
+		-- this one may be more of the same draw call.
+		if group ~= nil and following ~= group then
+			encoder:setBindGroup(0, group)
+			encoder:setVertexBuffer(1, instances, first * QuadBatch.INSTANCE_SIZE)
+			encoder:drawIndexed(6, after - first, 0, 0, 0)
+			group, first = following, after
+		end
 	end
 end
 
