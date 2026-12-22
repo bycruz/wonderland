@@ -543,7 +543,7 @@ function RenderPlugin:createContext(window, swapchain)
 	local depthBuffer = self:getDevice():createTexture({
 		extents = { dim = "2d", width = depthWidth, height = depthHeight, count = 1 },
 		format = assert(depthFormat),
-		usages = { "RENDER_ATTACHMENT" }
+		usages = { "RENDER_ATTACHMENT", "TRANSIENT" }
 	})
 
 	local ctx = {
@@ -644,7 +644,7 @@ function RenderPlugin:ensureCaptureDepth(capture)
 		local depth = self:getDevice():createTexture({
 			extents = { dim = "2d", width = capture.width, height = capture.height, count = 1 },
 			format = assert(self.depthFormat),
-			usages = { "RENDER_ATTACHMENT" }
+			usages = { "RENDER_ATTACHMENT", "TRANSIENT" }
 		})
 
 		capture.depth = depth
@@ -942,7 +942,7 @@ function RenderPlugin:resize(ctx)
 	ctx.depthBuffer = self:getDevice():createTexture({
 		extents = { dim = "2d", width = ctx.swapchain.width, height = ctx.swapchain.height, count = 1 },
 		format = assert(self.depthFormat),
-		usages = { "RENDER_ATTACHMENT" }
+		usages = { "RENDER_ATTACHMENT", "TRANSIENT" }
 	})
 	ctx.depthBufferView = ctx.depthBuffer:createView({})
 
