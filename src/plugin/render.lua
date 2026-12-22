@@ -553,8 +553,7 @@ function RenderPlugin:createContext(window, swapchain)
 		corners = ffi.new("wl_corner[?]", QuadBatch.CORNERS),
 		version = 0,
 		cornerCapacity = QuadBatch.CORNERS,
-		-- Nothing at all in a window that can be seen through, for the screen to put its own ground on.
-		clear = { r = 0.0, g = 0.0, b = 0.0, a = window.hasAlpha and 0.0 or 1.0 },
+		clear = { r = 0.0, g = 0.0, b = 0.0, a = 1.0 },
 		quadPipeline = quadPipeline,
 		quadIndex = quadIndex,
 		runCapacity = 0,
@@ -747,6 +746,8 @@ function RenderPlugin:recordFrame(ctx, encoder, target, width, height, depthView
 	-- description is the same every frame but for the two views it draws into, and a frame that makes
 	-- it is a handful of tables the collector has to take back sixty times a second.
 	local pass = ctx.pass
+	-- Nothing at all under a window that is glass, for the screen to put its own ground on.
+	ctx.clear.a = ctx.window.glass and 0.0 or 1.0
 
 	if pass == nil then
 		pass = {
