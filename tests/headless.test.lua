@@ -2638,6 +2638,8 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	---@param y number
 	---@return number
 	local function clickAt(x, y)
+		-- Each of these is a click of its own, not the second half of a double click.
+		assert(screen.plugins.layout.contexts[screen.window]).lastPressTime = nil
 		screen:click(x, y)
 
 		return layout:getCursorPos(screen.window)
@@ -2773,7 +2775,7 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 
 	pressModified("left", { ctrl = true, shift = true })
 
-	test.equal(select(2, selected()), 3, "and control and shift and left takes that one back off")
+	test.equal(select(2, selected()), 4, "and control and shift and left takes that one back off, to where it starts")
 
 	pressModified("right", { ctrl = true })
 
@@ -2783,8 +2785,8 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	-- Control and w is the word before the caret, which is what it is in every editor there is.
 	pressModified("w", { ctrl = true })
 
-	test.equal(value, "one three", "control and w takes the word before the caret away")
-	test.equal(layout:getCursorPos(screen.window), 3, "and leaves the caret where it was taken from")
+	test.equal(value, "one  three", "control and w takes the word before the caret away")
+	test.equal(layout:getCursorPos(screen.window), 4, "and leaves the caret where it was taken from")
 
 	pressModified("a", { ctrl = true })
 	pressModified("w", { ctrl = true })
@@ -2798,8 +2800,8 @@ test.skipIf(not canRender)("puts the caret where in a field it was clicked, and 
 	pressModified("end")
 	pressModified("backspace", { ctrl = true })
 
-	test.equal(value, "one two", "control and backspace takes the word before the caret away")
-	test.equal(layout:getCursorPos(screen.window), 7, "and leaves the caret where that word began")
+	test.equal(value, "one two ", "control and backspace takes the word before the caret away")
+	test.equal(layout:getCursorPos(screen.window), 8, "and leaves the caret where that word began")
 
 	-- What is copied is the selection, and what is pasted replaces one.
 	value = "one two three"

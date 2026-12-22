@@ -396,6 +396,8 @@ test.it("a border takes room from the children", function()
 
 	test.equal(child(bordered, 1).width, 394)
 	test.equal(child(bordered, 1).height, 294)
+	test.equal(child(bordered, 1).x, 3, "and they start inside it")
+	test.equal(child(bordered, 1).y, 3)
 end)
 
 -- ────────────────────────────────────────────────────────────────

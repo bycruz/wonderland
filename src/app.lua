@@ -382,6 +382,13 @@ function App:dispatch(event, handler)
 			local message = plugin:event(event, handler)
 
 			if message ~= nil then
+				-- What a key did to a field's caret or its selection is the screen's own business: the
+				-- app is not told of it, so the frame that shows it is asked for here.
+				if type(message) == "table" and message.type == "_inputRefresh"
+				and self.uiPlugin and event.window ~= nil then
+					self.uiPlugin:requestRedraw(event.window)
+				end
+
 				return message
 			end
 		end

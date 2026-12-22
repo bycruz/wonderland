@@ -1283,11 +1283,11 @@ local function solveTree(screen, root, width, height)
 				if shown and child.position == 1 then
 					-- At the parent's content origin, moved by its own offset.
 					if isRow then
-						child.x = snap(node.paddingLeft + child.x)
-						child.y = snap(node.paddingTop + child.y)
+						child.x = snap(node.paddingLeft + node.borderLeft + child.x)
+						child.y = snap(node.paddingTop + node.borderTop + child.y)
 					else
-						child.y = snap(node.paddingTop + child.y)
-						child.x = snap(node.paddingLeft + child.x)
+						child.y = snap(node.paddingTop + node.borderTop + child.y)
+						child.x = snap(node.paddingLeft + node.borderLeft + child.x)
 					end
 				elseif shown then
 					local placed = sPlaced[top] + 1
@@ -1295,7 +1295,7 @@ local function solveTree(screen, root, width, height)
 					local last = placed == sVisible[top]
 
 					local offset = sOffset[top]
-					local mainPos = offset + (isRow and node.paddingLeft or node.paddingTop)
+					local mainPos = offset + (isRow and node.paddingLeft + node.borderLeft or node.paddingTop + node.borderTop)
 					local childMain = (isRow and child.x or child.y) + mainPos
 
 					if isRow then
@@ -1308,7 +1308,7 @@ local function solveTree(screen, root, width, height)
 					+ (last and 0 or sSpacing[top])
 					sOffset[top] = offset
 
-					local crossOffset = (isRow and node.paddingTop or node.paddingLeft)
+					local crossOffset = (isRow and node.paddingTop + node.borderTop or node.paddingLeft + node.borderLeft)
 					+ (isRow and child.y or child.x)
 					local childCrossMargin = isRow and (child.marginTop + child.marginBottom)
 					or (child.marginLeft + child.marginRight)
@@ -1371,9 +1371,9 @@ local function solveTree(screen, root, width, height)
 					end
 
 					if isRow then
-						child.x = snap(node.paddingLeft + sAux[top] * travel)
+						child.x = snap(node.paddingLeft + node.borderLeft + sAux[top] * travel)
 					else
-						child.y = snap(node.paddingTop + sAux[top] * travel)
+						child.y = snap(node.paddingTop + node.borderTop + sAux[top] * travel)
 					end
 				end
 

@@ -493,6 +493,8 @@ end
 ---@field caretClick wonderland.plugin.Layout.Point? # Where a field was clicked, until the ui has placed the caret from it
 ---@field selectFrom wonderland.plugin.Layout.Point? # Where a selection was started, until the ui has placed its other end
 ---@field selecting boolean? # Whether the pointer is down in a field, which is what a drag selects with
+---@field selectMoved boolean? # Whether the pointer held in a field has gone further than a click drifts
+---@field lastPressField string? # The field the last press was in, by name
 ---@field selectWord boolean? # A double press in a field, waiting for the ui to place the caret at its point
 ---@field repeatKey string? # The key held down in the focused field, which is what the library repeats
 ---@field repeatMods winit.KeyModifiers? # And the modifiers it went down with
@@ -930,6 +932,7 @@ local function cutInto(screen, index, parentX, parentY, right, fontManager, cach
 			local font = element.fontId ~= 0 and fontManager:get(element.fontId) or nil
 			local text = element.text ~= 0 and strings[element.text] or nil
 			local width = math.min(nodeWidth, room - x) - node.paddingLeft - paddingRight
+				- node.borderLeft - node.borderRight
 
 			if font ~= nil and text ~= nil and width > 0 then
 				local run
@@ -1236,8 +1239,18 @@ local function findElementById(element, id)
 	return nil
 end
 
-local DOUBLE_CLICK_THRESHOLD = 0.3 -- seconds
-local DOUBLE_CLICK_SLOP = 4 -- pixels a pointer may drift between the two presses
+local DOUBLE_CLICK_THRESHOLD = 0.4 -- seconds
+local CLICK_SLOP = 4 -- pixels a hand drifts between two presses, or while it holds one
+
+--- Whether a point is as good as another to the hand that clicked them.
+---@param x number
+---@param y number
+---@param fromX number
+---@param fromY number
+---@return boolean
+local function withinSlop(x, y, fromX, fromY)
+	return math.abs(x - fromX) <= CLICK_SLOP and math.abs(y - fromY) <= CLICK_SLOP
+end
 
 --- What an input handler answered: its message, or the layout's own refresh signal where it
 --- answered nothing.
@@ -1248,7 +1261,7 @@ local DOUBLE_CLICK_SLOP = 4 -- pixels a pointer may drift between the two presse
 local function inputAnswer(handler, edited)
 	local answer = handler(edited)
 
-	return handler(edited) or { type = "_inputRefresh"}
+	return answer or { type = "_inputRefresh"}
 end
 
 --- What a box that scrolls says about being scrolled: a handler that is asked, or a message that is
@@ -1513,7 +1526,7 @@ end
 local function dragFor(screen, hit, element)
 	local node = hit.node
 	local across = node.direction == 0
-	local lead = across and node.paddingLeft or node.paddingTop
+	local lead = across and node.paddingLeft + node.borderLeft or node.paddingTop + node.borderTop
 	local trail = across and node.paddingRight or node.paddingBottom
 	local borders = across and (node.borderLeft + node.borderRight) or (node.borderTop + node.borderBottom)
 	local nub = 0
@@ -1592,14 +1605,16 @@ local function wordBack(value, at)
 
 	local word = isWordByte(value:byte(back + 1))
 
+	-- What stops the walk is the character before the word, which is not part of it.
 	while back > 0 do
-		local byte = value:byte(back + 1)
+		local before = utf8.back(value, back)
+		local byte = value:byte(before + 1)
 
 		if isSpace(byte) or isWordByte(byte) ~= word then
 			break
 		end
 
-		back = utf8.back(value, back)
+		back = before
 	end
 
 	return back
@@ -2348,6 +2363,7 @@ function Layout:key(window, key, modifiers, typed)
 			-- Select all: the caret at the end of the value and the other end of the selection at
 			-- the start of it.
 			ctx.anchorPos, ctx.cursorPos = 0, #value
+			ctx.caretClick = nil
 
 			return { type = "_inputRefresh"}
 		elseif key == "v" or key == "c" or key == "x" then
@@ -2448,6 +2464,14 @@ function Layout:event(event)
 		-- where the press was is the other end of it. The point is left for the ui, which is what
 		-- knows where the text of the field is: see `UI:caretClick`.
 		if ctx.selecting then
+			-- A click is rarely held perfectly still, and one that drifted is still a click: until the
+			-- pointer has gone further than a hand drifts there is no selection being made.
+			local from = ctx.selectFrom
+			if not ctx.selectMoved and from ~= nil and withinSlop(event.x, event.y, from.x, from.y) then
+				return nil
+			end
+
+			ctx.selectMoved = true
 			ctx.caretClick = { x = event.x, y = event.y}
 
 			return nil
@@ -2629,6 +2653,7 @@ function Layout:event(event)
 			-- let go of where it landed is a caret, and one that is dragged is a selection.
 			ctx.selectFrom = { x = event.x, y = event.y}
 			ctx.selecting = true
+			ctx.selectMoved = nil
 			ctx.selectWord = nil
 			ctx.anchorPos = nil
 			ctx.cursorPos = #wonderlandElement.inputOf(info.element)
@@ -2660,19 +2685,23 @@ function Layout:event(event)
 			local now = time.now()
 			local isTextInput = bit.band(info.element.flags, TEXT_INPUT) ~= 0
 			local isDblClick = (info.element.ondblclick ~= 0 or isTextInput)
-			and ctx.lastPressElement == info.element
+			-- A field is known by its name: the first press focuses it, and the screen built for that
+			-- may have it as another element.
+			and (ctx.lastPressElement == info.element
+				or (isTextInput and ctx.lastPressField ~= nil and ctx.lastPressField == ctx.focusedName))
 			and ctx.lastPressTime
 			and (now - ctx.lastPressTime) <= DOUBLE_CLICK_THRESHOLD
-			and ctx.lastPressX == event.x
-			and ctx.lastPressY == event.y
+			and withinSlop(event.x, event.y, ctx.lastPressX, ctx.lastPressY)
 
 			ctx.lastPressElement = info.element
+			ctx.lastPressField = isTextInput and ctx.focusedName or nil
 			ctx.lastPressTime = now
 			ctx.lastPressX = event.x
 			ctx.lastPressY = event.y
 
 			if isDblClick then
 				ctx.lastPressElement = nil
+				ctx.lastPressField = nil
 				ctx.lastPressTime = nil
 
 				if isTextInput then
@@ -2846,7 +2875,10 @@ function Layout:event(event)
 
 			-- The last place the pointer was is a move of its own: a selection dragged to where the
 			-- pointer was let go of is the one a person made, and the release does not move it.
-			ctx.caretClick = { x = event.x, y = event.y}
+			-- One that never went further than a click drifts leaves the caret where the press put it.
+			if ctx.selectMoved then
+				ctx.caretClick = { x = event.x, y = event.y}
+			end
 
 			return nil
 		end

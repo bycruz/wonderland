@@ -1114,7 +1114,7 @@ local function fieldRun(element, node, value, fontManager)
 	local font = element.fontId ~= 0 and fontManager:get(element.fontId)
 	or assert(fontManager:getDefault(), "No font to draw text with: load one and make it the default")
 	local maxWidth = bit.band(node.styleFlags, style.PRESENT.ellipsis) ~= 0
-	and (node.width - node.paddingLeft - node.paddingRight)
+	and (node.width - node.paddingLeft - node.paddingRight - node.borderLeft - node.borderRight)
 	or nil
 
 	return font:getRun(value, maxWidth)
@@ -2022,8 +2022,8 @@ local function canvasQuads(here, node, x, y, z, clip)
 
 	if draw ~= nil then
 		local canvas = walkCanvas --[[@as wonderland.Canvas]]
-		local left = x + node.paddingLeft
-		local top = y + node.paddingTop
+		local left = x + node.paddingLeft + node.borderLeft
+		local top = y + node.paddingTop + node.borderTop
 		local roomWidth = node.width - node.paddingLeft - node.paddingRight - node.borderLeft - node.borderRight
 		local roomHeight = node.height - node.paddingTop - node.paddingBottom - node.borderTop - node.borderBottom
 
@@ -2218,7 +2218,8 @@ local function finishNode(index, x, y, z, clip)
 
 	if walkCaret ~= nil and here ~= nil and here == walkCaret.element and node.visible ~= 0
 	and not walkCaret.placed then
-		placeCaret(walkCaret, here, node, x + node.paddingLeft, y + node.paddingTop, z, clip, walkFontManager)
+		placeCaret(walkCaret, here, node, x + node.paddingLeft + node.borderLeft,
+			y + node.paddingTop + node.borderTop, z, clip, walkFontManager)
 	end
 
 	-- It is only there when there is something to scroll, which is what "shows up" means -- a list

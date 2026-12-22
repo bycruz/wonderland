@@ -369,3 +369,22 @@ test.it("a window that is not on screen is not one the loop waits on", function(
 
 	assert(ok, err)
 end)
+
+test.it("a key that only moved a field's caret or its selection asks for the frame that shows it", function()
+	local app = wonderland.app():setup({
+		name = "keys",
+		event = function()
+			return { type = "_inputRefresh" }
+		end
+	})
+	local asked = 0
+	local ui = app.uiPlugin
+	if ui == nil then
+		ui = setmetatable({}, { __index = require("wonderland.plugin.ui") }) --[[@as wonderland.plugin.UI]]
+		app.uiPlugin = ui
+	end
+	ui.requestRedraw = function() asked = asked + 1 end
+
+	app:dispatch(anEvent("keyPress"), (handler()))
+	test.equal(asked, 1)
+end)

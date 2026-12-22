@@ -473,11 +473,11 @@ EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar 
 
 				if (shown && child->position == 1) {
 					if (isRow) {
-						child->x = wl_snap(node->paddingLeft + child->x);
-						child->y = wl_snap(node->paddingTop + child->y);
+						child->x = wl_snap(node->paddingLeft + node->borderLeft + child->x);
+						child->y = wl_snap(node->paddingTop + node->borderTop + child->y);
 					} else {
-						child->y = wl_snap(node->paddingTop + child->y);
-						child->x = wl_snap(node->paddingLeft + child->x);
+						child->y = wl_snap(node->paddingTop + node->borderTop + child->y);
+						child->x = wl_snap(node->paddingLeft + node->borderLeft + child->x);
 					}
 				} else if (shown) {
 					int32_t placed = s->placed + 1;
@@ -485,7 +485,7 @@ EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar 
 					int last = placed == s->visible;
 
 					double offset = s->offset;
-					double mainPos = offset + (isRow ? node->paddingLeft : node->paddingTop);
+					double mainPos = offset + (isRow ? node->paddingLeft + node->borderLeft : node->paddingTop + node->borderTop);
 					double childMain = (isRow ? child->x : child->y) + mainPos;
 
 					if (isRow) {
@@ -498,7 +498,7 @@ EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar 
 					offset = (offset + childSize) + (last ? 0.0 : s->spacing);
 					s->offset = offset;
 
-					double crossOffset = (isRow ? node->paddingTop : node->paddingLeft)
+					double crossOffset = (isRow ? node->paddingTop + node->borderTop : node->paddingLeft + node->borderLeft)
 						+ (isRow ? child->y : child->x);
 					double childCrossMargin = isRow
 						? (double)child->marginTop + child->marginBottom
@@ -559,9 +559,9 @@ EXPORT int wl_native_solve(wl_node *nodes, const uint32_t *childIndices, wl_bar 
 					}
 
 					if (isRow) {
-						child->x = wl_snap(node->paddingLeft + s->aux * travel);
+						child->x = wl_snap(node->paddingLeft + node->borderLeft + s->aux * travel);
 					} else {
-						child->y = wl_snap(node->paddingTop + s->aux * travel);
+						child->y = wl_snap(node->paddingTop + node->borderTop + s->aux * travel);
 					}
 				}
 
