@@ -126,7 +126,6 @@ local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
 ---@field slotCapacity number # How many it holds before it is made again
 ---@field textures table<number, TextureManager.Texture> # By the id a quad holds, nought based, with a hole where a picture was given back
 ---@field textureCount number # How many ids there have been, which is one past the last
----@field generation number # Counts slot releases the walk keys cached quads on
 ---@field uploadPixels number # Pixels one upload may hold: the bands a picture is split into
 ---@field pendingSlots number[] # Slots written since the last frame was drawn, parallel to pendingImages
 ---@field pendingImages wonderland.Image[] # And the pictures written into them
@@ -173,7 +172,6 @@ function TextureManager.new(device, opts)
 		slotCapacity = 64,
 		textures = {},
 		textureCount = 0,
-		generation = 0,
 		coverageChannels = COVERAGE_CHANNELS,
 	}, TextureManager)
 
@@ -225,7 +223,6 @@ function TextureManager:destroy()
 	self.textureCount = 0
 	self.slots = {}
 	self.slotCount = 0
-	self.generation = self.generation + 1
 	self.pendingSlots = {}
 	self.pendingImages = {}
 	self.stage, self.stagePixels = nil, 0
@@ -562,10 +559,6 @@ function TextureManager:release(surface)
 	if at == nil or self.textures[at] == nil or metadata.missing then
 		return
 	end
-
-	-- A quad cached before the slot changed names it no longer: what a reused slot holds is the
-	-- thing a walk's remembered subtree has no bytes of its own for.
-	self.generation = self.generation + 1
 
 	-- Destroying a texture a frame in flight still samples is undefined Vulkan and, on a
 	-- driver that notices, a lost device. Covers are released while a page changes, which is

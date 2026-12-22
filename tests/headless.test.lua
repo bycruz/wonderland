@@ -3362,7 +3362,7 @@ test.skipIf(not canRender)("draws pictures of any size, each with the picture it
 	test.equal(eg, 0)
 	test.equal(eb, 0)
 
-	test.greater(ctx.runCount, 2, "which is two runs of quads, one texture bound for each")
+	test.equal(ctx.runCount, 2, "which is two runs of quads, one texture bound for each")
 
 	os.remove(wide)
 	os.remove(dot)

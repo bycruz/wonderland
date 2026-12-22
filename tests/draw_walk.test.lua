@@ -1,6 +1,5 @@
--- The walk's cached subtree quads against a walk that builds every quad: every frame builds one
--- screen and walks it twice, once with the cache and once without, and the instances and runs
--- the two batches hold must be byte for byte the same.
+-- The C draw walk against the Lua one: every frame builds one screen and walks it with both, and the
+-- instances and runs the two batches hold must be byte for byte the same.
 --
 -- The screen has no gpu: it is laid out and walked with the real layout and ui modules, a fake
 -- font measures lines into the runs the walk draws, and a fake render plugin supplies only the
@@ -14,20 +13,19 @@ local wonderland = require("wonderland")
 local element = require("wonderland.element")
 local UIPlugin = require("wonderland.plugin.ui")
 local QuadBatch = require("wonderland.util.quad_batch")
-local Font = require("wonderland.font.font")
 
 local div, text, sty = wonderland.div, wonderland.text, wonderland.sty
 
 local RUN_NUMBERS = QuadBatch.RUN_NUMBERS
 local INSTANCE_SIZE = QuadBatch.INSTANCE_SIZE
 
----@class QuadReuseLine
+---@class DrawWalkLine
 ---@field first number
 ---@field count number
 ---@field rtl number
 ---@field width number
 
----@class QuadReuseGlyph
+---@class DrawWalkGlyph
 ---@field x number
 ---@field y number
 ---@field width number
@@ -40,25 +38,25 @@ local INSTANCE_SIZE = QuadBatch.INSTANCE_SIZE
 ---@field cluster number
 ---@field own number
 
----@class QuadReuseRun
+---@class DrawWalkRun
 ---@field width number
 ---@field height number
 ---@field lineCount number
----@field lines table<number, QuadReuseLine>
----@field glyphs table<number, QuadReuseGlyph>?
+---@field lines table<number, DrawWalkLine>
+---@field glyphs table<number, DrawWalkGlyph>?
 ---@field count number
 ---@field id number
 ---@field view wl_run_view?
 
 --- The run as a font hands it out: its glyphs and lines in arrays of structs, and the view of both
 --- the C walk reads.
----@param run QuadReuseRun
----@return QuadReuseRun
+---@param run DrawWalkRun
+---@return DrawWalkRun
 local function asFontRun(run)
-	run.lines = ffi.new("wl_line[?]", run.lineCount, run.lines) --[[@as table<number, QuadReuseLine>]]
+	run.lines = ffi.new("wl_line[?]", run.lineCount, run.lines) --[[@as table<number, DrawWalkLine>]]
 
 	if run.glyphs ~= nil then
-		run.glyphs = ffi.new("wl_glyph[?]", run.count, run.glyphs) --[[@as table<number, QuadReuseGlyph>]]
+		run.glyphs = ffi.new("wl_glyph[?]", run.count, run.glyphs) --[[@as table<number, DrawWalkGlyph>]]
 	end
 
 	run.view = ffi.new("wl_run_view", run.glyphs, run.lines, run.width, run.height, run.count, run.lineCount)
@@ -67,14 +65,14 @@ local function asFontRun(run)
 end
 
 local nextRunId = 0
----@type table<string, QuadReuseRun>
+---@type table<string, DrawWalkRun>
 local runCache = {}
 
 --- A line measured by a fixed font: six pixels a glyph, fourteen a line, textures cycling so
 --- runs change between texts, and no ink for a space.
 ---@param value string
 ---@param maxWidth number?
----@return QuadReuseRun
+---@return DrawWalkRun
 local function makeRun(value, maxWidth)
 	local key = maxWidth == nil and value or (value .. "\1" .. tostring(maxWidth))
 	local cached = runCache[key]
@@ -83,9 +81,9 @@ local function makeRun(value, maxWidth)
 		return cached
 	end
 
-	---@type table<number, QuadReuseLine>
+	---@type table<number, DrawWalkLine>
 	local lines = {}
-	---@type table<number, QuadReuseGlyph>
+	---@type table<number, DrawWalkGlyph>
 	local glyphs = {}
 	local glyphAt = 0
 	local start = 1
@@ -137,7 +135,7 @@ local function makeRun(value, maxWidth)
 
 	nextRunId = nextRunId + 1
 
-	---@type QuadReuseRun
+	---@type DrawWalkRun
 	local run = asFontRun({
 		width = widest,
 		height = line * 14,
@@ -153,45 +151,45 @@ local function makeRun(value, maxWidth)
 	return run
 end
 
----@class QuadReuseFont
----@field getRun fun(self: unknown, value: string, maxWidth: number?): QuadReuseRun
+---@class DrawWalkFont
+---@field getRun fun(self: unknown, value: string, maxWidth: number?): DrawWalkRun
 
----@class QuadReuseFontManager
----@field get fun(self: unknown, id: number): QuadReuseFont
----@field getDefault fun(self: unknown): QuadReuseFont
+---@class DrawWalkFontManager
+---@field get fun(self: unknown, id: number): DrawWalkFont
+---@field getDefault fun(self: unknown): DrawWalkFont
 
 ---@param _ unknown
 ---@param value string
 ---@param maxWidth number?
----@return QuadReuseRun
+---@return DrawWalkRun
 local function fontGetRun(_, value, maxWidth)
 	return makeRun(value, maxWidth)
 end
 
----@type QuadReuseFont
+---@type DrawWalkFont
 local fakeFont = {
 	getRun = fontGetRun,
 }
 
 ---@param _ unknown
 ---@param _ unknown
----@return QuadReuseFont
+---@return DrawWalkFont
 local function fontManagerGet(_, _)
 	return fakeFont
 end
 
----@return QuadReuseFont
+---@return DrawWalkFont
 local function fontManagerDefault()
 	return fakeFont
 end
 
----@type QuadReuseFontManager
+---@type DrawWalkFontManager
 local fakeFontManager = {
 	get = fontManagerGet,
 	getDefault = fontManagerDefault,
 }
 
----@class QuadReuseState
+---@class DrawWalkState
 ---@field width number
 ---@field height number
 ---@field hover number
@@ -209,15 +207,14 @@ local fakeFontManager = {
 ---@field fields table<string, wonderland.Element>
 ---@field hoverables wonderland.Element[]
 
----@class QuadReuseTarget
+---@class DrawWalkTarget
 ---@field screen wonderland.Layout.Screen
----@field cachedUI wonderland.plugin.UI
----@field freshUI wonderland.plugin.UI
+---@field luaUI wonderland.plugin.UI
 ---@field nativeUI wonderland.plugin.UI? # The C walk, where the library loaded
 ---@field window wonderland.RenderWindow
 
----@class QuadReuseHarness: QuadReuseTarget
----@field state QuadReuseState
+---@class DrawWalkHarness: DrawWalkTarget
+---@field state DrawWalkState
 
 local COLORS = { "#1b1e28", "#222838", "#26324a", "#2c3350", "#426bd9" }
 
@@ -288,7 +285,7 @@ local function field(kind, value)
 	return made
 end
 
----@param state QuadReuseState
+---@param state DrawWalkState
 ---@return wonderland.Element
 local function buildView(state)
 	local hoverables = state.hoverables
@@ -420,7 +417,7 @@ local function buildView(state)
 	return div():style(rootStyle):children(toolbar, content, footer)
 end
 
----@param state QuadReuseState
+---@param state DrawWalkState
 ---@return wonderland.Element?, number?, number?, number?, number?
 local function stateCaret(state)
 	local name = state.focusName
@@ -470,9 +467,9 @@ local function stateCaret(state)
 	return target, line, column, math.min(anchor, cursor), math.max(anchor, cursor)
 end
 
----@return QuadReuseHarness
+---@return DrawWalkHarness
 local function newHarness()
-	---@type QuadReuseState
+	---@type DrawWalkState
 	local state = {
 		width = 640,
 		height = 400,
@@ -512,22 +509,17 @@ local function newHarness()
 
 	local window = {}
 
-	local cachedUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
+	local luaUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
 		renderPlugin --[[@as wonderland.plugin.UI.Render]])
-	local freshUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
-		renderPlugin --[[@as wonderland.plugin.UI.Render]])
-
-	freshUI.quadCache.enabled = false
-	cachedUI.native, freshUI.native = false, false
+	luaUI.native = false
 
 	local nativeUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
 		renderPlugin --[[@as wonderland.plugin.UI.Render]])
 
-	---@type QuadReuseHarness
+	---@type DrawWalkHarness
 	local harness = {
 		screen = layout.new(),
-		cachedUI = cachedUI --[[@as wonderland.plugin.UI]],
-		freshUI = freshUI --[[@as wonderland.plugin.UI]],
+		luaUI = luaUI --[[@as wonderland.plugin.UI]],
 		nativeUI = nativeUI.native and nativeUI --[[@as wonderland.plugin.UI]] or nil,
 		state = state,
 		window = window --[[@as wonderland.RenderWindow]],
@@ -537,7 +529,7 @@ local function newHarness()
 end
 
 --- Builds the frame's element tree and one laid out screen for it.
----@param harness QuadReuseHarness
+---@param harness DrawWalkHarness
 ---@return number root
 local function buildFrame(harness)
 	local state = harness.state
@@ -553,34 +545,31 @@ local function buildFrame(harness)
 end
 
 ---@param walked wonderland.QuadBatch
----@param fresh wonderland.QuadBatch
+---@param expected wonderland.QuadBatch
 ---@param label string
-local function checkBatch(walked, fresh, label)
-	test.equal(walked.quads, fresh.quads, label .. ": quad count")
-	test.equal(walked.runCount, fresh.runCount, label .. ": run count")
+local function checkBatch(walked, expected, label)
+	test.equal(walked.quads, expected.quads, label .. ": quad count")
+	test.equal(walked.runCount, expected.runCount, label .. ": run count")
 
 	if walked.quads > 0 then
 		local bytes = walked.quads * INSTANCE_SIZE
-		test.equal(ffi.C.memcmp(walked.instances, fresh.instances, bytes), 0, label .. ": instance bytes")
+		test.equal(ffi.C.memcmp(walked.instances, expected.instances, bytes), 0, label .. ": instance bytes")
 	end
 
 	if walked.runCount > 0 then
 		local bytes = walked.runCount * RUN_NUMBERS * ffi.sizeof("uint32_t")
-		test.equal(ffi.C.memcmp(walked.runs, fresh.runs, bytes), 0, label .. ": run bytes")
+		test.equal(ffi.C.memcmp(walked.runs, expected.runs, bytes), 0, label .. ": run bytes")
 	end
 end
 
---- Walks the same solved screen with and without reuse, and with the C walk.
----@param harness QuadReuseTarget
+--- Walks the same solved screen in Lua and in C.
+---@param harness DrawWalkTarget
 ---@param root number
 ---@param label string
 local function checkFrame(harness, root, label)
-	local cachedCtx = { screen = harness.screen, root = root }
-	local freshCtx = { screen = harness.screen, root = root }
+	local ctx = { screen = harness.screen, root = root }
 
-	harness.cachedUI:walk(harness.window, cachedCtx --[[@as wonderland.plugin.Layout.Context]])
-	harness.freshUI:walk(harness.window, freshCtx --[[@as wonderland.plugin.Layout.Context]])
-	checkBatch(harness.cachedUI.batch, harness.freshUI.batch, label)
+	harness.luaUI:walk(harness.window, ctx --[[@as wonderland.plugin.Layout.Context]])
 
 	local nativeUI = harness.nativeUI
 
@@ -588,379 +577,14 @@ local function checkFrame(harness, root, label)
 		local nativeCtx = { screen = harness.screen, root = root }
 
 		nativeUI:walk(harness.window, nativeCtx --[[@as wonderland.plugin.Layout.Context]])
-		checkBatch(nativeUI.batch, harness.freshUI.batch, label .. " in C")
+		checkBatch(nativeUI.batch, harness.luaUI.batch, label)
 	end
 end
 
-local resourceTextStyle = sty():w(80):h(14):fg("#ffffff")
-local resourceBoxStyle = sty():size(10, 10):bg("#334455")
-local resourceImageStyle = sty():size(10, 10):image(20)
-local resourceRootStyle = sty():column():w(100):h(100):bg("#12141c")
-
---- A line measured from varying glyphs: the texture and the part of it each glyph draws change
---- with the generation a font was released into, while the id can be handed out again.
----@param value string
----@param id number
----@param generation number
----@return QuadReuseRun
-local function makeResourceRun(value, id, generation)
-	---@type table<number, QuadReuseGlyph>
-	local glyphs = {}
-	local count = #value
-
-	for at = 0, count - 1 do
-		local byte = value:byte(at + 1) or 32
-
-		glyphs[at] = {
-			x = at * 6,
-			y = 0,
-			width = 5,
-			height = 10,
-			pen = at * 6,
-			advance = 6,
-			uv0 = (byte % 7) * 3000 + generation * 1000,
-			uv1 = (byte % 7) * 3000 + generation * 1000 + 2999,
-			texture = 10 + byte % 4 + generation * 100,
-			cluster = at,
-			own = 2,
-		}
-	end
-
-	return asFontRun({
-		width = count * 6,
-		height = 14,
-		lines = { [0] = { first = 0, count = count, rtl = 0, width = count * 6 } },
-		lineCount = 1,
-		glyphs = count > 0 and glyphs or nil,
-		count = count,
-		id = id,
-	})
-end
-
----@class QuadReuseResourceTextureManager
----@field generation number
----@field picture number
----@field size number
----@field releaseAndUpload fun(self: QuadReuseResourceTextureManager, size: number)
-
----@class QuadReuseResourceFont
----@field generation number
----@field getRun fun(self: QuadReuseResourceFont, value: string, maxWidth: number?): QuadReuseRun
----@field releaseAtlases fun(self: QuadReuseResourceFont)
----@field flush fun(self: QuadReuseResourceFont, frame: number?, unusedFor: number?): boolean
-
----@class QuadReuseResourceFontManager
----@field generation number
----@field get fun(self: QuadReuseResourceFontManager, id: number): QuadReuseResourceFont
----@field getDefault fun(self: QuadReuseResourceFontManager): QuadReuseResourceFont
-
----@class QuadReuseResourceHarness: QuadReuseTarget
----@field fontManager QuadReuseResourceFontManager
----@field font QuadReuseResourceFont
----@field textureManager QuadReuseResourceTextureManager
-
----@return QuadReuseResourceHarness
-local function newResourceHarness()
-	---@type QuadReuseResourceTextureManager
-	local textureManager = {
-		generation = 0,
-		picture = 20,
-		size = 64,
-		releaseAndUpload = function(self, size)
-			-- The slot keeps its number and becomes a different picture at another size.
-			self.generation = self.generation + 1
-			self.size = size
-			self.picture = 20
-		end,
-	}
-
-	local fontManager
-	local font
-	local cachedText, cachedRun, cachedMax = nil, nil, nil
-	local nextId = 1
-	local lastRunId = 0
-	local used = false
-	local lastUsed = 0
-
-	---@param self QuadReuseResourceFont
-	---@param value string
-	---@param maxWidth number?
-	---@return QuadReuseRun
-	local function resourceGetRun(self, value, maxWidth)
-		used = true
-
-		if cachedRun ~= nil and cachedText == value and cachedMax == maxWidth then
-			return cachedRun
-		end
-
-		local id = nextId
-
-		nextId = nextId + 1
-		lastRunId = id
-		local run = makeResourceRun(value, id, self.generation)
-
-		cachedText, cachedRun, cachedMax = value, run, maxWidth
-
-		return run
-	end
-
-	---@param self QuadReuseResourceFont
-	local function resourceRelease(self)
-		self.generation = self.generation + 1
-
-		local manager = assert(fontManager)
-
-		manager.generation = manager.generation + 1
-		textureManager.generation = textureManager.generation + 1
-		cachedText, cachedRun, cachedMax = nil, nil, nil
-
-		-- The id is handed out again, as a run measured after a release can be taken for the one
-		-- before it.
-		if lastRunId > 0 then
-			nextId = lastRunId
-		end
-	end
-
-	---@param self QuadReuseResourceFont
-	---@param frame number?
-	---@param unusedFor number?
-	---@return boolean
-	local function resourceFlush(self, frame, unusedFor)
-		local released = false
-
-		if frame ~= nil then
-			if used then
-				used = false
-				lastUsed = frame
-			elseif frame - lastUsed > assert(unusedFor) then
-				self:releaseAtlases()
-				lastUsed = frame
-				released = true
-			end
-		end
-
-		return released
-	end
-
-	font = {
-		generation = 0,
-		getRun = resourceGetRun,
-		releaseAtlases = resourceRelease,
-		flush = resourceFlush,
-	}
-
-	---@param _ unknown
-	---@param _ unknown
-	---@return QuadReuseResourceFont
-	local function resourceManagerGet(_, _)
-		return assert(font)
-	end
-
-	---@return QuadReuseResourceFont
-	local function resourceManagerDefault()
-		return assert(font)
-	end
-
-	fontManager = {
-		generation = 0,
-		get = resourceManagerGet,
-		getDefault = resourceManagerDefault,
-	}
-
-	local layoutPlugin = {
-		getCaret = function()
-			return nil
-		end,
-	}
-
-	local renderPlugin = {
-		sharedResources = {
-			fontManager = fontManager,
-			textureManager = textureManager,
-		},
-		size = function() return 320, 200 end,
-		setRenderData = function() end,
-	}
-
-	local window = {}
-	local cachedUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
-		renderPlugin --[[@as wonderland.plugin.UI.Render]])
-	local freshUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
-		renderPlugin --[[@as wonderland.plugin.UI.Render]])
-
-	freshUI.quadCache.enabled = false
-	cachedUI.native, freshUI.native = false, false
-
-	local nativeUI = UIPlugin.new(layoutPlugin --[[@as wonderland.plugin.UI.Layout]],
-		renderPlugin --[[@as wonderland.plugin.UI.Render]])
-
-	---@type QuadReuseResourceHarness
-	local harness = {
-		screen = layout.new(),
-		cachedUI = cachedUI --[[@as wonderland.plugin.UI]],
-		freshUI = freshUI --[[@as wonderland.plugin.UI]],
-		nativeUI = nativeUI.native and nativeUI --[[@as wonderland.plugin.UI]] or nil,
-		window = window --[[@as wonderland.RenderWindow]],
-		fontManager = fontManager,
-		font = assert(font),
-		textureManager = textureManager,
-	}
-
-	return harness
-end
-
---- A small cacheable screen whose one line is the run handed in, so what changes between two
---- frames is the run's glyphs and not the bytes of any node.
----@param harness QuadReuseResourceHarness
----@param run QuadReuseRun
----@return number
-local function buildResourceFrame(harness, run)
-	element.beginFrame()
-
-	local label = text("Label")
-
-	label:style(resourceTextStyle)
-	element.setRun(label, run)
-
-	local children = { label }
-
-	for _ = 1, 7 do
-		children[#children + 1] = div():style(resourceBoxStyle)
-	end
-
-	children[#children + 1] = div():style(resourceImageStyle)
-
-	local tree = div():style(resourceRootStyle):children(children)
-	local root = harness.screen:fromElement(tree)
-
-	harness.screen:solve(320, 200)
-
-	return root
-end
-
---- The one cached subtree root from the last frame walked.
----@param harness QuadReuseTarget
----@return wonderland.plugin.UI.QuadCache.Entry
-local function lastEntry(harness)
-	local cache = harness.cachedUI.quadCache
-
-	for _, entry in ipairs(cache.entries) do
-		if entry.state == 2 and entry.used == cache.frame then
-			return entry
-		end
-	end
-
-	error("no subtree was stored")
-end
-
-test.it("a font release that recycles run ids never reuses the old text quads", function()
-	local harness = newResourceHarness()
-	local first = harness.font:getRun("AAAA")
-
-	for frame = 1, 2 do
-		local root = buildResourceFrame(harness, first)
-
-		checkFrame(harness, root, "before release " .. frame)
-	end
-
-	local old = lastEntry(harness)
-
-	harness.font:releaseAtlases()
-
-	local second = harness.font:getRun("BBBB")
-
-	test.equal(second.id, first.id, "the release recycled the run id")
-
-	local root = buildResourceFrame(harness, second)
-
-	checkFrame(harness, root, "after release")
-	test.equal(old.state, 0, "the cached subtree is not reused across a release")
-end)
-
-test.it("a font flushed after its unused frames never reuses the old text quads", function()
-	local harness = newResourceHarness()
-	local first = harness.font:getRun("AAAA")
-
-	for frame = 1, 2 do
-		local root = buildResourceFrame(harness, first)
-
-		checkFrame(harness, root, "before flush " .. frame)
-	end
-
-	local old = lastEntry(harness)
-
-	harness.font:flush(1, 5)
-	harness.font:flush(7, 5)
-
-	local second = harness.font:getRun("CCCC")
-
-	test.equal(second.id, first.id, "the flush recycled the run id")
-
-	local root = buildResourceFrame(harness, second)
-
-	checkFrame(harness, root, "after flush")
-	test.equal(old.state, 0, "the cached subtree is not reused across an idle flush")
-end)
-
-test.it("a texture slot released and reused is not taken from the old cache", function()
-	local harness = newResourceHarness()
-	local run = harness.font:getRun("AAAA")
-	local root = buildResourceFrame(harness, run)
-
-	for frame = 1, 2 do
-		root = buildResourceFrame(harness, run)
-		checkFrame(harness, root, "before slot reuse " .. frame)
-	end
-
-	local old = lastEntry(harness)
-
-	harness.textureManager:releaseAndUpload(128)
-
-	root = buildResourceFrame(harness, run)
-	checkFrame(harness, root, "after slot reuse")
-	test.equal(old.state, 0, "the cached subtree is not reused across a texture slot release")
-end)
-
-test.it("releasing or flushing a font advances the atlas generation", function()
-	local before = Font.atlasGeneration()
-	local face = {
-		metrics = function()
-			return 12, -4, 0
-		end,
-	}
-	local primary = {
-		face = face,
-		pixelHeight = 16,
-		ascent = 12,
-		descent = -4,
-		lineHeight = 16,
-		pictures = nil,
-		baseSize = 64,
-		sheets = {},
-		release = function() end,
-	}
-	local font = Font.new(primary --[[@as wonderland.font.Atlas]], {
-		spec = { pixelHeight = 16 },
-		load = function(_, _)
-			return nil
-		end,
-	})
-
-	font.runCount = 1
-	font:releaseAtlases()
-	test.equal(Font.atlasGeneration(), before + 1, "a direct release advances the generation")
-
-	font.runCount = 1
-	font.used = true
-	font:flush(1, 5)
-	font:flush(7, 5)
-	test.equal(Font.atlasGeneration(), before + 2, "a flush that releases advances it too")
-end)
-
----@class QuadReuseRandom
+---@class DrawWalkRandom
 ---@field state number
 
----@param rng QuadReuseRandom
+---@param rng DrawWalkRandom
 ---@param limit number
 ---@return number
 local function random(rng, limit)
@@ -969,8 +593,8 @@ local function random(rng, limit)
 	return math.floor(rng.state / 2147483648 * limit)
 end
 
----@param state QuadReuseState
----@param rng QuadReuseRandom
+---@param state DrawWalkState
+---@param rng DrawWalkRandom
 ---@param frame number
 local function mutate(state, rng, frame)
 	if random(rng, 3) == 0 then
@@ -1032,7 +656,7 @@ local function mutate(state, rng, frame)
 	end
 end
 
-test.it("reused quads match a fresh walk across a seeded random sequence", function()
+test.it("the two walks match across a seeded random sequence", function()
 	local harness = newHarness()
 	local rng = { state = 0x0badf00d }
 	local state = harness.state
@@ -1047,43 +671,7 @@ test.it("reused quads match a fresh walk across a seeded random sequence", funct
 	end
 end)
 
-test.it("a subtree behind one that grew still hits its content", function()
-	local harness = newHarness()
-	local state = harness.state
-	state.extraFixed = false
-
-	for frame = 1, 3 do
-		local root = buildFrame(harness)
-		checkFrame(harness, root, "steady frame " .. frame)
-	end
-
-	local cache = harness.cachedUI.quadCache
-	local before = {}
-
-	for index, entry in ipairs(cache.entries) do
-		if entry.state == 2 and entry.used == cache.frame then
-			before[index] = entry
-		end
-	end
-
-	test.truthy(next(before) ~= nil, "some subtrees were stored")
-
-	state.extraFixed = true
-	local root = buildFrame(harness)
-	checkFrame(harness, root, "after growth")
-
-	local reused = 0
-
-	for _, entry in pairs(before) do
-		if entry.state == 2 and entry.used == cache.frame then
-			reused = reused + 1
-		end
-	end
-
-	test.truthy(reused > 0, "a subtree shifted by an earlier one reuses its quads")
-end)
-
-test.it("a canvas changing every frame is never taken from the cache", function()
+test.it("a canvas is drawn by both walks as it is this frame", function()
 	local harness = newHarness()
 	local state = harness.state
 	state.canvasMode = 2
@@ -1098,7 +686,7 @@ test.it("a canvas changing every frame is never taken from the cache", function(
 	end
 end)
 
-test.it("inherited brightness, clip, z and the caret all change what is reused", function()
+test.it("clips, sizes and the caret are drawn the same by both walks", function()
 	local harness = newHarness()
 	local state = harness.state
 	local baseRoot = buildFrame(harness)
@@ -1119,7 +707,7 @@ test.it("inherited brightness, clip, z and the caret all change what is reused",
 end)
 
 --- A box with a random selection of everything a node can draw or cut its children by.
----@param rng QuadReuseRandom
+---@param rng DrawWalkRandom
 ---@param depth number
 ---@return wonderland.Element
 local function randomBox(rng, depth)
@@ -1218,5 +806,36 @@ test.it("a space is no quad", function()
 
 	harness.screen:solve(harness.state.width, harness.state.height)
 	checkFrame(harness, root, "spaced line")
-	test.equal(harness.freshUI.batch.quads, 3)
+	test.equal(harness.luaUI.batch.quads, 3)
+end)
+
+test.it("a plain colour is drawn in the run of the picture before it", function()
+	local harness = newHarness()
+	local plain, picture = sty():size(9, 9):bg("#ff0000"), sty():size(9, 9):image(20)
+
+	element.beginFrame()
+
+	local tree = div():style(sty():row():size(200, 20)):children(
+		div():style(plain), div():style(picture), div():style(plain), div():style(picture),
+		div():style(plain):children(div():style(sty():size(4, 4):bg("#00ff00"):radius(2))),
+		div():style(sty():size(9, 9):image(21)), div():style(plain))
+	local root = harness.screen:fromElement(tree)
+
+	harness.screen:solve(harness.state.width, harness.state.height)
+	checkFrame(harness, root, "colours and pictures")
+
+	local batch = harness.luaUI.batch
+
+	test.equal(batch.quads, 8)
+	test.equal(batch.runCount, 2, "one run a picture, and none for the colours between them")
+	test.equal(batch.runs[QuadBatch.RUN_FIRST], 0, "the colours before the first picture are in its run")
+	test.equal(batch.runs[QuadBatch.RUN_TEXTURE], 20)
+	test.equal(batch.runs[RUN_NUMBERS + QuadBatch.RUN_FIRST], 6)
+
+	-- A caret that goes out takes its quad with it, and the runs only it was in.
+	batch:truncate(6)
+	test.equal(batch.runCount, 1)
+	test.equal(batch.texture, 20, "what is written next joins the run that is left")
+	batch:truncate(0)
+	test.equal(batch.runCount, 1, "a batch always has the run its next plain colour is in")
 end)

@@ -205,11 +205,11 @@ ffi.cdef [[
 		uint32_t *batchRuns;
 		wl_walk_level *levels;
 		double width, height;          // the size of the frame
-		double texture;                // the picture the batch's last run samples
 		double x, y, z;                // where the node the walk stopped at is, and its clip
 		wl_walk_clip clip;
 		uint32_t nodeCount, elementCount, caretElement;
 		uint32_t capacity, quads, runCount;
+		uint32_t texture;              // the picture the batch's last run samples
 		uint32_t levelCapacity, top;
 		uint32_t node, needed;         // the node it stopped at, or how many quads it wants room for
 	} wl_walk;

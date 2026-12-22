@@ -1425,11 +1425,10 @@ typedef struct {
 	uint32_t *batchRuns;
 	wl_walk_level *levels;
 	double width, height;
-	double texture;
 	double x, y, z;
 	wl_walk_clip clip;
 	uint32_t nodeCount, elementCount, caretElement;
-	uint32_t capacity, quads, runCount;
+	uint32_t capacity, quads, runCount, texture;
 	uint32_t levelCapacity, top;
 	uint32_t node, needed;
 } wl_walk;
@@ -1491,14 +1490,15 @@ static uint16_t wl_half(double value)
 // convertZ in plugin/ui.lua.
 static double wl_depth(double z) { return 1 - wl_min(z, 100000) / 1000000; }
 
-// The next instance of the batch, in the run of the picture it samples. The caller has checked
-// that there is room.
+// The next instance of the batch, in the run of the picture it samples: openRun in quad_batch.lua.
+// A plain colour, picture nought, is drawn in whatever run is open. The caller has checked that
+// there is room.
 static wl_instance *wl_batch_next(wl_walk *walk, uint32_t texture)
 {
-	if ((double)texture != walk->texture) {
-		walk->batchRuns[walk->runCount * 2] = texture;
-		walk->batchRuns[walk->runCount * 2 + 1] = walk->quads;
-		walk->runCount++;
+	if (texture != 0 && texture != walk->texture) {
+		if (walk->texture != 0) walk->batchRuns[walk->runCount++ * 2 + 1] = walk->quads;
+
+		walk->batchRuns[(walk->runCount - 1) * 2] = texture;
 		walk->texture = texture;
 	}
 

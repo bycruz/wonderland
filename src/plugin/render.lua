@@ -777,7 +777,7 @@ function RenderPlugin:recordFrame(ctx, encoder, target, width, height, depthView
 	encoder:setIndexBuffer(ctx.quadIndex, "u16")
 
 	-- A run at a time, in the order the walk wrote them: see `drawRuns`.
-	if ctx.runCount > 0 then
+	if ctx.quads > 0 then
 		drawRuns(self, ctx, encoder, frame)
 	end
 

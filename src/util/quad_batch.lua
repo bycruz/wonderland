@@ -93,9 +93,10 @@ local VERTICES_PER_QUAD = 4
 local RUN_TEXTURE, RUN_FIRST = 0, 1
 local RUN_NUMBERS = 2
 
--- The picture of a batch no run has been opened in: a number no texture is, so that what a quad
--- samples can be compared with it by arithmetic as well as by `~=`.
-local NO_TEXTURE = -1
+-- The picture of a quad that is a plain colour. The shader answers it without sampling anything, so
+-- such a quad is drawn in whatever run is open: only the first run of a frame may be of this one,
+-- and only until a quad that samples something joins it.
+local WHITE = 0
 
 local cornerArray = ffi.typeof("wl_corner[?]")
 local instanceArray = ffi.typeof("wl_instance[?]")
@@ -183,7 +184,7 @@ local DEFAULT_CAPACITY = 1024
 ---@field quads number # How many are in it
 ---@field capacity number # How many fit before it grows
 ---@field request wonderland.QuadBatch.Request # the quad a `From` call writes: see below
----@field texture number # The texture a run is drawn from, `NO_TEXTURE` before the first
+---@field texture number # The texture the last run is drawn from
 ---@field scaleX number # How many pixels one of a quad's x coordinates is worth
 ---@field scaleY number # and one of its y coordinates, which is what keeps a corner round
 local QuadBatch = {}
@@ -198,8 +199,8 @@ function batch.new(capacity)
 		instances = instanceArray(capacity),
 		corners = cornerArray(VERTICES_PER_QUAD),
 		runs = runArray(capacity * RUN_NUMBERS),
-		runCount = 0,
-		texture = NO_TEXTURE,
+		runCount = 1,
+		texture = WHITE,
 		quads = 0,
 		capacity = capacity,
 		scaleX = 1,
@@ -261,92 +262,9 @@ end
 
 function QuadBatch:reset()
 	self.quads = 0
-	self.runCount = 0
-	self.texture = NO_TEXTURE
-end
-
---- Appends quads that were built already, keeping their draw order, and the runs they sample.
----
---- The stored run offsets are relative to the first appended quad and are rebased onto where this
---- batch is now. A run whose picture is the one the batch is already drawing continues that run
---- rather than opening one, so a frame drawn with copied quads has the runs it would have had.
----@param instances ffi.ptr<wl_instance> # The quads to append
----@param quads number
----@param runs ffi.ptr<ffi.uint32_t> # Their runs, a texture and a first quad each
----@param runCount number
-function QuadBatch:append(instances, quads, runs, runCount)
-	if quads <= 0 then
-		return
-	end
-
-	local at = self.quads
-
-	if at + quads > self.capacity then
-		self:reserve(at + quads)
-	end
-
-	ffi.copy(self.instances + at, instances, quads * INSTANCE_SIZE)
-
-	local texture = self.texture
-	local runAt = self.runCount * RUN_NUMBERS
-
-	for run = 0, runCount - 1 do
-		local src = run * RUN_NUMBERS
-		local sampled = runs[src + RUN_TEXTURE]
-
-		if sampled ~= texture then
-			self.runs[runAt + RUN_TEXTURE] = sampled
-			self.runs[runAt + RUN_FIRST] = runs[src + RUN_FIRST] + at
-			runAt = runAt + RUN_NUMBERS
-			self.runCount = self.runCount + 1
-			texture = sampled
-		end
-	end
-
-	self.texture = texture
-	self.quads = at + quads
-end
-
---- Copies the quads and runs written since `startQuad` and `startRun` into a stored buffer.
----
---- The first stored run is the one the batch was already drawing if the first copied quad joined
---- it, and its offset is nought either way: what is stored is the run order of this slice alone,
---- which `append` puts back at wherever the slice lands. What is returned is how many quads and
---- runs were stored.
----@param instances ffi.ptr<wl_instance> # Room for `self.quads - startQuad` quads
----@param runs ffi.ptr<ffi.uint32_t> # Room for as many runs, two numbers each
----@param startQuad number
----@param startRun number
----@return number quads
----@return number runCount
-function QuadBatch:save(instances, runs, startQuad, startRun)
-	local quads = self.quads - startQuad
-
-	if quads <= 0 then
-		return 0, 0
-	end
-
-	ffi.copy(instances, self.instances + startQuad, quads * INSTANCE_SIZE)
-
-	local firstRun = startRun
-
-	if firstRun > 0 and (firstRun == self.runCount
-		or self.runs[firstRun * RUN_NUMBERS + RUN_FIRST] > startQuad) then
-		firstRun = firstRun - 1
-	end
-
-	local count = self.runCount - firstRun
-	local dst = 0
-
-	for run = 0, count - 1 do
-		local src = (firstRun + run) * RUN_NUMBERS
-
-		runs[dst + RUN_TEXTURE] = self.runs[src + RUN_TEXTURE]
-		runs[dst + RUN_FIRST] = run == 0 and 0 or self.runs[src + RUN_FIRST] - startQuad
-		dst = dst + RUN_NUMBERS
-	end
-
-	return quads, count
+	self.runs[RUN_TEXTURE], self.runs[RUN_FIRST] = WHITE, 0
+	self.runCount = 1
+	self.texture = WHITE
 end
 
 --- Throws away the quads past a point, and the runs that were only theirs: a frame is drawn
@@ -361,19 +279,11 @@ function QuadBatch:truncate(quads)
 
 	-- A run that starts at or past the end of the frame is gone, and the one before it is what
 	-- the next quad written will join if it samples the same picture.
-	while self.runCount > 0 do
-		local at = (self.runCount - 1) * RUN_NUMBERS
-
-		if self.runs[at + RUN_FIRST] < quads then
-			self.texture = self.runs[at + RUN_TEXTURE]
-
-			return
-		end
-
+	while self.runCount > 1 and self.runs[(self.runCount - 1) * RUN_NUMBERS + RUN_FIRST] >= quads do
 		self.runCount = self.runCount - 1
 	end
 
-	self.texture = NO_TEXTURE
+	self.texture = self.runs[(self.runCount - 1) * RUN_NUMBERS + RUN_TEXTURE]
 end
 
 -- A colour as the byte a vertex keeps it in, and what a byte comes to: a colour is a fraction of
@@ -690,7 +600,7 @@ function QuadBatch:quadFrom()
 	-- that opened it.
 	local texture = r.texture
 
-	if texture ~= self.texture then
+	if texture ~= WHITE and texture ~= self.texture then
 		self:openRun(texture)
 	end
 
@@ -704,13 +614,16 @@ end
 --- rather than five lines in the caller's loop because the branch out of a loop is a side trace
 --- that inherits the loop's values, and this one is taken by the glyphs that name a face of their
 --- own rather than by the line.
----@param texture number
+---
+--- A run of plain colours becomes a run of the picture instead: see `WHITE`.
+---@param texture number # Any but `WHITE`
 function QuadBatch:openRun(texture)
-	local run = self.runCount * RUN_NUMBERS
+	if self.texture ~= WHITE then
+		self.runs[self.runCount * RUN_NUMBERS + RUN_FIRST] = self.quads
+		self.runCount = self.runCount + 1
+	end
 
-	self.runs[run + RUN_TEXTURE] = texture
-	self.runs[run + RUN_FIRST] = self.quads
-	self.runCount = self.runCount + 1
+	self.runs[(self.runCount - 1) * RUN_NUMBERS + RUN_TEXTURE] = texture
 	self.texture = texture
 end
 
@@ -782,13 +695,8 @@ function QuadBatch:points(x1, y1, x2, y2, x3, y3, x4, y4, z, colour, texture)
 		self:reserve(self.capacity + 1)
 	end
 
-	if texture ~= self.texture then
-		local run = self.runCount * RUN_NUMBERS
-
-		self.runs[run + RUN_TEXTURE] = texture
-		self.runs[run + RUN_FIRST] = self.quads
-		self.runCount = self.runCount + 1
-		self.texture = texture
+	if texture ~= WHITE and texture ~= self.texture then
+		self:openRun(texture)
 	end
 
 	-- A shape of a canvas is four points and no box: what it is cut against is the box its corners
@@ -860,20 +768,11 @@ function QuadBatch:roundQuadFrom()
 		self:reserve(self.capacity + 1)
 	end
 
-	-- The run is written without a branch: the slot after the last run is filled whatever the
-	-- picture, and counted only when the picture is another one. A branch here is an exit the
-	-- recorder starts a side trace from whenever a cover follows a box, and that side trace
-	-- inherits everything the walk keeps alive -- more than the register allocator can coalesce,
-	-- so it aborted again and again through a scroll. The slot is in range: every run holds at
-	-- least one quad, so there are never more runs than the quads before this one.
 	local texture = r.texture
-	local run = self.runCount * RUN_NUMBERS
-	local runs = self.runs
 
-	runs[run + RUN_TEXTURE] = texture
-	runs[run + RUN_FIRST] = at
-	self.runCount = self.runCount + math.min(1, math.abs(texture - self.texture))
-	self.texture = texture
+	if texture ~= WHITE and texture ~= self.texture then
+		self:openRun(texture)
+	end
 
 	local instance = self.instances[at]
 

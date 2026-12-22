@@ -82,6 +82,12 @@ layout(location = 0) out vec4 fragColor;
 // the layer its first band is in and how many a picture of its height spans, since a picture tall
 // enough is uploaded as rows stacked as layers.
 vec4 fetch(vec2 uv, vec4 band) {
+    // The picture of a plain colour, which is white: a quad of it is drawn in a run of any other
+    // picture, so the texture that is bound is not its own.
+    if (texIndex == 0) {
+        return vec4(1.0);
+    }
+
     float down = uv.y * band.y;
 
     #ifdef VULKAN
