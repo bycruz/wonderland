@@ -111,6 +111,10 @@ local SURFACE_FORMATS = { "bgra8unorm", "rgba8unorm" }
 ---@field presentMode hood.PresentMode # How frames reach the display
 local RenderPlugin = {}
 
+-- How big the four corners every quad is drawn as are. What is written to a buffer every frame says
+-- its size, since hood cannot ask an array of no fixed length for it without leaving the trace.
+local CORNER_BYTES = ffi.sizeof("wl_corner") * QuadBatch.CORNERS
+
 -- How many frames in a row may be asked for while there is still nothing to draw into.
 local DRAW_RETRIES = 3
 RenderPlugin.__index = RenderPlugin
@@ -219,7 +223,7 @@ function RenderPlugin:setRenderData(window, batch)
 	self:reserveRuns(ctx, batch.runCount)
 
 	ffi.copy(ctx.instances, batch.instances, instanceSize)
-	ffi.copy(ctx.corners, batch.corners, ffi.sizeof("wl_corner") * QuadBatch.CORNERS)
+	ffi.copy(ctx.corners, batch.corners, CORNER_BYTES)
 	ctx.instanceBytes = instanceSize
 	ctx.version = ctx.version + 1
 
@@ -254,7 +258,7 @@ function RenderPlugin:upload(ctx)
 			instanceCapacity = 0,
 			version = -1,
 			corner = device:createBuffer({
-				size = ffi.sizeof("wl_corner") * QuadBatch.CORNERS,
+				size = CORNER_BYTES,
 				usages = { "VERTEX", "COPY_DST" },
 				mapped = true
 			})
@@ -280,9 +284,9 @@ function RenderPlugin:upload(ctx)
 			frame.instanceCapacity = ctx.instanceCapacity
 		end
 
-		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances, nil)
-		device.queue:writeBuffer(frame.corner, ffi.sizeof("wl_corner") * QuadBatch.CORNERS,
-			ctx.corners, nil)
+		device.queue:writeBuffer(assert(frame.instance), ctx.instanceBytes, ctx.instances, nil,
+			ctx.instanceCapacity)
+		device.queue:writeBuffer(frame.corner, CORNER_BYTES, ctx.corners, nil, CORNER_BYTES)
 		frame.version = ctx.version
 	end
 
@@ -309,9 +313,8 @@ function RenderPlugin:reserveRuns(ctx, runs)
 	ctx.runCapacity = capacity
 end
 
--- A quad is four vertices and six indices, and this many of them fit before either
--- buffer has to grow.
-local INITIAL_QUADS = 4096
+-- How many quads fit before the buffers they are in have to grow.
+local INITIAL_QUADS = 512
 
 ---@param window winit.Window
 function RenderPlugin:register(window)
@@ -446,8 +449,8 @@ function RenderPlugin:createContext(window, swapchain)
 	assert(QuadBatch.INSTANCE_SIZE % 4 == 0, "An instance is not a whole number of four byte steps")
 	assert(ffi.sizeof("wl_corner") % 4 == 0, "A corner is not a whole number of four byte steps")
 
-	-- Room for a full screen of text to start with: 368 KB of instances, where the vertices and
-	-- indices of the same screen used to be a megabyte of them.
+	-- Room for a screen of a few hundred quads to start with, of which there is a copy here and one
+	-- on the gpu for each frame in flight: it doubles for a screen that needs more.
 	local instanceCapacity = QuadBatch.INSTANCE_SIZE * INITIAL_QUADS
 
 	-- The indices every quad is drawn with: written once, since they are nothing a quad says, and

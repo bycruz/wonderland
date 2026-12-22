@@ -131,8 +131,6 @@ local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
 ---@field pendingImages wonderland.Image[] # And the pictures written into them
 ---@field pendingFrom number[] # The first row of each that is written
 ---@field pendingRows number[] # And how many of them are
----@field stage ffi.ptr<ffi.uint8_t>? # The buffer a band is staged in, kept: a gif has one per frame
----@field stagePixels number # How much of a band it holds
 ---@field whiteTexture Texture # The picture a box with no picture of its own is drawn with
 ---@field errorTexture Texture # And the one that says a texture id was not one
 ---@field missingTexture TextureManager.Slot? # What every slot a picture was given back from names
@@ -168,7 +166,6 @@ function TextureManager.new(device, opts)
 		pendingImages = {},
 		pendingFrom = {},
 		pendingRows = {},
-		stagePixels = 0,
 		slots = {},
 		slotCount = 0,
 		slotBuffer = device:createBuffer({ size = 64 * SLOT_FLOATS * ffi.sizeof("float"),
@@ -229,7 +226,6 @@ function TextureManager:destroy()
 	self.slotCount = 0
 	self.pendingSlots = {}
 	self.pendingImages = {}
-	self.stage, self.stagePixels = nil, 0
 
 	self.slotBuffer:destroy()
 	self.sampler:destroy()
@@ -331,30 +327,25 @@ function TextureManager:writeBands(texture, first, image, layerHeight, bands)
 	-- in texels and the last row is padded rather than bleeding into the next.
 	local stride = math.ceil(rowBytes / 4) * 4
 	local rowLength = stride / channels
-	local pixels = stride * layerHeight
-
-	-- Kept rather than made per band: a gif is a band of a frame per frame, and a buffer of that
-	-- size asked for and thrown away once per frame is churn for nothing.
-	if self.stagePixels < pixels then
-		self.stage = ffi.new("uint8_t[?]", pixels)
-		self.stagePixels = pixels
-	end
-
-	local stage = assert(self.stage)
 
 	for band = 0, bands - 1 do
 		local top = band * layerHeight
 		local rows = math.min(layerHeight, height - top)
+		local from, offset = image.pixels, top * rowBytes
 
-		ffi.fill(stage, stride * layerHeight)
+		-- The picture's own rows are written where they lie, which is all of nearly every picture:
+		-- only rows that want padding, or a last band the picture does not fill, are copied first.
+		if stride ~= rowBytes or rows < layerHeight then
+			from, offset = ffi.new("uint8_t[?]", stride * layerHeight), 0
 
-		for row = 0, rows - 1 do
-			ffi.copy(stage + row * stride, image.pixels + (top + row) * rowBytes, rowBytes)
+			for row = 0, rows - 1 do
+				ffi.copy(from + row * stride, image.pixels + (top + row) * rowBytes, rowBytes)
+			end
 		end
 
 		self.device.queue:writeTexture(layer.texture,
-			{ layer = first + band, width = width, height = layerHeight, bytesPerRow = stride,
-				rowLength = rowLength }, stage)
+			{ layer = first + band, width = width, height = layerHeight, offset = offset,
+				bytesPerRow = stride, rowLength = rowLength }, from)
 	end
 end
 
