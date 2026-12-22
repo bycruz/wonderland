@@ -2,7 +2,7 @@
 	"name": "wonderland",
 	"description": "A cross platform UI library for LuaJIT",
 	"authors": ["David Cruz <david@bycruz.dev>"],
-	"version": "0.1.28",
+	"version": "0.1.29",
 	"dependencies": {
 		"utf8": {
 			"version": "^0.1.0"
@@ -15,7 +15,7 @@
 			"version": "^0.1"
 		},
 		"texter": {
-			"version": "^0.1.9"
+			"version": "^0.1.12"
 		},
 		"winit": {
 			"version": "^0.1.21"
