@@ -26,6 +26,34 @@ local handlers = wonderlandElement.handlers
 -- is drawn with: a white pixel, so what a shape comes to is the colour it was given.
 local WHITE_TEXTURE = 0
 
+-- A canvas a walk came to: which node it is, where that node was and the clip it was in, and which
+-- quads of the batch it drew.
+ffi.cdef[[
+	typedef struct {
+		uint32_t node, first, count;
+		double x, y, z;
+		wl_walk_clip clip;
+	} wl_kept_canvas;
+
+	void *memmove(void *to, const void *from, size_t bytes);
+]]
+
+local keptCanvasArray = ffi.typeof("wl_kept_canvas[?]")
+
+--- The canvases of the frame a context was last walked to, and what that frame was, so that a frame
+--- only they are new in is drawn from the rest of it as it stands.
+---@class wonderland.plugin.UI.Canvases
+---@field list ffi.ptr<wl_kept_canvas>
+---@field capacity number
+---@field count number
+---@field frame number # Whose elements the nodes name: see `wonderland.element.frame`
+---@field width number
+---@field height number
+
+-- What the canvases of a frame are drawn into again before they go where they were in it.
+---@type wonderland.QuadBatch?
+local canvasBatch
+
 -- The clock the screen is on: a window that is waiting for the next event uses no time at all, and
 -- it is that wait the frame after it is measured against. See `wonderland.time`.
 local now = time.now
@@ -81,9 +109,11 @@ local now = time.now
 ---@field canvas wonderland.Canvas
 ---@field tickers wonderland.plugin.UI.Ticker[] # What the app asked to be called back on
 ---@field frameClip wonderland.plugin.UI.Clip? # The clip of a frame being walked: see `UI:walk`
+---@field walked wonderland.plugin.Layout.Context? # Whose frame the batch holds
 ---@field native boolean # Whether the C walk draws the screen rather than the Lua one
 ---@field nativeState wl_walk? # What the C walk is handed, kept between frames
 ---@field nativeLevels ffi.ptr<wl_walk_level>? # Its stack
+---@field canvasClip wonderland.plugin.UI.Clip? # The clip of a canvas drawn again: see `UI:redrawCanvases`
 ---@field nativeClip wonderland.plugin.UI.Clip? # The clip a canvas or a field it stopped at is drawn in
 ---@field frame (fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow))?
 ---@field present fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow)
@@ -1289,6 +1319,11 @@ local walkStackIndex, walkStackChild, walkStackX, walkStackY, walkStackZ, walkSt
 local walkStackClips = {}
 local walkStackSize = 0
 
+-- The canvases the walk came to, which are kept for the repaints of the frame it wrote: see
+-- `UI:redrawCanvases`.
+---@type wonderland.plugin.UI.Canvases?
+local walkCanvases
+
 -- The clips a walk narrows for the boxes that scroll, one table each reused every frame: a frame
 -- that made one is a frame that left a table for the collector, and the boxes a page scrolls are
 -- the same ones every frame. What is drawn from one after the walk -- the caret's clip, which a
@@ -1360,6 +1395,34 @@ local function backgroundQuads(node, x, y, z, clip)
 	request.own, request.blur, request.border, request.spread = 0, node.blur, 0, 0
 
 	clippedQuad(walkBatch, clip, request)
+end
+
+--- Remembers a canvas the walk has just drawn.
+---@param index number # Its node
+---@param x number
+---@param y number
+---@param z number
+---@param clip wonderland.plugin.UI.Clip
+---@param first number # The first quad it drew
+local function keepCanvas(index, x, y, z, clip, first)
+	local kept = walkCanvases --[[@as wonderland.plugin.UI.Canvases]]
+	local at = kept.count
+
+	if at >= kept.capacity then
+		local grown = keptCanvasArray(kept.capacity * 2)
+
+		ffi.copy(grown, kept.list, at * ffi.sizeof("wl_kept_canvas"))
+		kept.list, kept.capacity = grown, kept.capacity * 2
+	end
+
+	local canvas = kept.list[at]
+
+	canvas.node, canvas.first, canvas.count = index, first, walkBatch.quads - first
+	canvas.x, canvas.y, canvas.z = x, y, z
+	-- The rest of a clip is what rounds a picture's corners, and a shape is only ever cut square.
+	canvas.clip.left, canvas.clip.top = clip.left, clip.top
+	canvas.clip.right, canvas.clip.bottom = clip.right, clip.bottom
+	kept.count = at + 1
 end
 
 --- What the element draws itself, in the room its padding and its border leave -- which is the room
@@ -1646,7 +1709,10 @@ local function enterNode(index, x, y, z, clip, inside, top)
 		end
 
 		if here ~= nil and here.oncanvas ~= 0 then
+			local first = walkBatch.quads
+
 			canvasQuads(here, node, nodeX, nodeY, nodeZ, clip)
+			keepCanvas(index, nodeX, nodeY, nodeZ, clip, first)
 		end
 
 		if node.run ~= 0 then
@@ -1837,10 +1903,13 @@ local function generateNativeQuads(self, screen, root, clip)
 		if stopped == WALK_DONE then
 			return
 		elseif stopped == WALK_CANVAS then
-			local node = screen:node(walk.node)
+			local index, first = walk.node, batch.quads
+			local node = screen:node(index)
+			local x, y, z = walk.x, walk.y, walk.z
 
-			canvasQuads(assert(pointers[node.element]), node, walk.x, walk.y, walk.z,
-				readClip(drawClip, walk.clip), walk)
+			readClip(drawClip, walk.clip)
+			canvasQuads(assert(pointers[node.element]), node, x, y, z, drawClip, walk)
+			keepCanvas(index, x, y, z, drawClip, first)
 		elseif stopped == WALK_FIELD then
 			generateNodeQuads(readClip(drawClip, walk.clip), walk.node, walk.x, walk.y, walk.z, nil)
 		elseif stopped == WALK_QUADS then
@@ -2407,6 +2476,17 @@ function UI:walk(window, ctx)
 	walkWidth, walkHeight = width, height
 	walkFontManager, walkCaret, walkCanvas = fontManager, caret, self.canvas
 
+	local canvases = ctx.canvases
+
+	if canvases == nil then
+		canvases = { list = keptCanvasArray(32), capacity = 32, count = 0, frame = 0, width = 0, height = 0 }
+		ctx.canvases = canvases
+	end
+
+	canvases.count, canvases.frame = 0, wonderlandElement.frame()
+	canvases.width, canvases.height = width, height
+	walkCanvases, self.walked = canvases, ctx
+
 	-- The clip the screen is drawn in is the frame itself, and one table of it serves every frame:
 	-- a walk narrows a clip of its own where a box scrolls, but the frame's own is the same one.
 	local frameClip = self.frameClip
@@ -2426,7 +2506,7 @@ function UI:walk(window, ctx)
 
 	-- What the walk was handed is let go of once it is over, so a frame does not keep the screen
 	-- before it alive through the walk's own names.
-	walkScreen, walkCaret, walkCanvas = nil, nil, nil
+	walkScreen, walkCaret, walkCanvas, walkCanvases = nil, nil, nil, nil
 
 	-- What the caret's quad is added to: the frame is the quads of the screen and then it, so a
 	-- blink is this many of them and no more. A selection hides the caret, though its own highlight
@@ -2449,6 +2529,124 @@ function UI:walk(window, ctx)
 	ctx.uploaded = true
 
 	rememberCaret(ctx, caret)
+end
+
+--- Puts what one canvas has just drawn into the batch in place of what it drew before, with the
+--- quads after it moved up or down where that is more of them or fewer.
+---@param batch wonderland.QuadBatch
+---@param canvas wl_kept_canvas
+---@param drawn wonderland.QuadBatch # What it was drawn into, as the last of it
+---@param from number # And from which quad
+---@return number shift # How far what follows it moved
+local function replaceCanvas(batch, canvas, drawn, from)
+	local size = QuadBatch.INSTANCE_SIZE
+	local first, before, count = canvas.first, canvas.count, drawn.quads - from
+	local shift = count - before
+
+	if shift ~= 0 then
+		local after, quads = first + before, batch.quads
+
+		batch:reserve(quads + shift)
+		ffi.C.memmove(batch.instances + after + shift, batch.instances + after, (quads - after) * size)
+		batch.quads = quads + shift
+
+		-- A shape is a plain colour and opens no run, so the runs are the same ones: those that began
+		-- after the canvas begin that much later. The first begins with the frame whatever is in it.
+		local runs = batch.runs
+
+		for run = batch.runCount - 1, 1, -1 do
+			local at = run * QuadBatch.RUN_NUMBERS + QuadBatch.RUN_FIRST
+
+			if runs[at] >= after then
+				runs[at] = runs[at] + shift
+			end
+		end
+
+		canvas.count = count
+	end
+
+	ffi.copy(batch.instances + first, drawn.instances + from, count * size)
+
+	return shift
+end
+
+--- A frame that only what the canvases draw is new in: the quads of the last walk, with each canvas
+--- drawn again over its own. A meter or a playhead that moves thirty times a second is a handful of
+--- shapes, and walking the page around it is most of what such a frame would cost.
+---
+--- It is only for the frame the batch still holds, at the size it was walked at and from elements
+--- that have not been built again since: anything else is a walk.
+---@param window wonderland.RenderWindow
+---@param ctx wonderland.plugin.Layout.Context
+---@return boolean drawn # Whether the frame was made, or has to be walked
+---@param self wonderland.plugin.UI
+function UI:redrawCanvases(window, ctx)
+	local canvases = ctx.canvases
+	local width, height = self.renderPlugin:size(window)
+
+	if canvases == nil or self.walked ~= ctx or ctx.caretBase == nil or canvases.frame ~= wonderlandElement.frame() or canvases.width ~= width or canvases.height ~= height then
+		return false
+	end
+
+	local batch, screen = self.batch, assert(ctx.screen)
+
+	-- The canvases are drawn into a batch of their own first, since how many quads each comes to is
+	-- only known once it has been.
+	local drawn = canvasBatch
+
+	if drawn == nil then
+		drawn = QuadBatch.new(256)
+		canvasBatch = drawn
+	end
+
+	drawn:reset()
+	drawn:setViewport(width, height)
+	walkBatch, walkWidth, walkHeight, walkCanvas = drawn, width, height, self.canvas
+
+	-- The caret is the frame's last quad, and is put back once the rest is where it goes.
+	batch:truncate(ctx.caretBase)
+
+	local walk = self.native and self.nativeState or nil
+	local clip = self.canvasClip
+
+	if clip == nil then
+		clip = {}
+		self.canvasClip = clip
+	end
+
+	if walk ~= nil then
+		walk.width, walk.height = width, height
+		walk.instances, walk.capacity = drawn.instances, drawn.capacity
+	end
+
+	local shift = 0
+
+	for at = 0, canvases.count - 1 do
+		local canvas = canvases.list[at]
+		local node = screen:node(canvas.node)
+		local from = drawn.quads
+
+		readClip(clip, canvas.clip)
+
+		if walk ~= nil then
+			walk.clip, walk.z = canvas.clip, canvas.z
+		end
+
+		canvasQuads(assert(pointers[node.element]), node, canvas.x, canvas.y, canvas.z, clip, walk)
+		canvas.first = canvas.first + shift
+		shift = shift + replaceCanvas(batch, canvas, drawn, from)
+	end
+
+	walkCanvas = nil
+	ctx.caretBase = batch.quads
+
+	if ctx.caret ~= nil and ctx.caretOn ~= false then
+		addCaretQuad(batch, ctx.caret, width, height)
+	end
+
+	self.renderPlugin:setRenderData(window, batch)
+
+	return true
 end
 
 --- The caret coming or going: the last quad of the frame the gpu has is the caret's, so this is
@@ -2613,9 +2811,16 @@ function UI:frame(window)
 	-- reads the app's state, so the frame is built again -- which is what calls those draws -- and
 	-- the solve that came out the same is the same one it is built from.
 	if built or (mustDraw and ctx.uploaded) then
+		local rewalk = built or moved
+
 		built = true
-		local walk = self.walk --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, ctx: wonderland.plugin.Layout.Context)]]
-		walk(self, window, ctx)
+
+		-- Where the screen is the one on screen and the caret has not moved in it, only the canvases
+		-- are new.
+		if rewalk or not self:redrawCanvases(window, ctx) then
+			local walk = self.walk --[[@as fun(self: wonderland.plugin.UI, window: wonderland.RenderWindow, ctx: wonderland.plugin.Layout.Context)]]
+			walk(self, window, ctx)
+		end
 	end
 
 	-- The caret coming or going is one quad of the frame the gpu already has -- which is a frame

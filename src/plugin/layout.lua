@@ -475,6 +475,7 @@ end
 ---@field frameCaretTo number?
 ---@field caretBase number? # How many quads the frame's screen is, which is what the caret's is added to
 ---@field caret wonderland.plugin.UI.Caret? # Where the caret was last placed, and what it is drawn as
+---@field canvases wonderland.plugin.UI.Canvases? # What the frame's canvases are drawn again from: see `UI:redrawCanvases`
 ---@field presented boolean? # And whether the gpu has drawn one for it
 ---@field focusedName string?
 ---@field textInput boolean? # Whether the window was last told to show its on-screen keyboard: see `UI:frame`

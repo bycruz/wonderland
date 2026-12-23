@@ -414,7 +414,9 @@ function Canvas:rect(x, y, width, height, colour, radius)
 		local batch = store.batch
 		local quads = batch.quads
 
-		if quads >= batch.capacity then
+		-- The walk's room rather than the batch's: a line or a polygon is written without the walk, and
+		-- makes the batch grow without telling it.
+		if quads >= walk.capacity then
 			batch:reserve(quads + 1)
 			walk.instances, walk.capacity = batch.instances, batch.capacity
 		end

@@ -3313,6 +3313,48 @@ test.skipIf(not canRender)("draws the shapes of a canvas, and a texture an app d
 	screen:close()
 end)
 
+test.skipIf(not canRender)("a frame only the canvases are new in walks nothing", function()
+	local level, views, walks = 4, 0, 0
+	local screen = wonderland.headless.new(function()
+		views = views + 1
+		return div():style(sty():size(60, 40):bg("#000000")):canvas(function(canvas)
+			canvas:rect(0, 0, level, 40, "#ff0000")
+		end)
+	end, { width = 60, height = 40, fontPath = assert(fontPath) })
+	local ui, window = screen.plugins.ui, screen.window
+	local walk = ui.walk
+
+	---@param self wonderland.plugin.UI
+	---@param shown wonderland.RenderWindow
+	---@param ctx wonderland.plugin.Layout.Context
+	ui.walk = function(self, shown, ctx)
+		walks = walks + 1
+		return walk(self, shown, ctx)
+	end
+
+	---@param x number
+	---@return number? red
+	local function red(x)
+		return assert((screen:getPixels())):byte((20 * 60 + x) * 4 + 1)
+	end
+
+	ui:present(window)
+	ui:frame(window)
+	test.equal(walks, 1, "a screen that is presented is walked")
+	test.equal(red(30), 0)
+
+	local built = views
+	local ctx = assert(screen.plugins.layout.contexts[window])
+	level = 50
+	ctx.mustDraw = true
+	ui:frame(window)
+	test.equal(red(30), 255, "the canvas is drawn as it is now")
+	test.equal(views, built, "without a view")
+	test.equal(walks, 1, "or a walk")
+
+	screen:close()
+end)
+
 ---@param path string
 ---@param width number
 ---@param height number

@@ -452,6 +452,13 @@ function element.beginFrame()
 	end
 end
 
+--- Which frame's elements the arena holds: a number of its own for every `beginFrame`, which is how
+--- something kept from a frame knows the elements it names are still that frame's.
+---@return number
+function element.frame()
+	return frame
+end
+
 --- How many elements the frame has made, for a test that wants to know what a screen
 --- costs.
 ---@return number
