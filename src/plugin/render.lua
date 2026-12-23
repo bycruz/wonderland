@@ -20,7 +20,7 @@ local shaderExt = backend.shaderExt
 -- which is why 32-bit float is beside it. The first one a device draws a pipeline with is the one
 -- every depth attachment of this plugin is made in.
 ---@type hood.TextureFormat[]
-local DEPTH_FORMATS = backend.isVulkan and { "depth24plus", "depth32float" } or { "depth24plus" }
+local DEPTH_FORMATS = backend.isOpenGL and { "depth24plus" } or { "depth24plus", "depth32float" }
 
 -- The formats a swapchain of this library's is made in, in the order tried, and the same on every
 -- platform so the look does not depend on what a driver happens to list first. What this library's

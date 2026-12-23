@@ -58,7 +58,7 @@ local backend = require("wonderland.backend")
 
 -- The sampler's binding is one of its own on Vulkan, where a sampler and the texture it reads are
 -- two objects, and the texture's own unit on OpenGL, where they are one.
-local SAMPLER_BINDING = backend.isVulkan and 1 or 0
+local SAMPLER_BINDING = backend.isOpenGL and 0 or 1
 
 -- Where the shader reads a picture's bands from, and how much of it is one picture: a vec4 of
 -- base layer, layers spanned, last layer, and whether the picture is coverage in one channel.
@@ -98,7 +98,7 @@ local DEFAULT_UPLOAD_PIXELS = 256 * 1024
 -- quarter of the memory the same sheet in four channels is; the OpenGL backend here has only four
 -- channel pictures and says so, and a sheet of coverage is uploaded as white with the coverage in
 -- the alpha there.
-local COVERAGE_CHANNELS = backend.isVulkan and 1 or 4
+local COVERAGE_CHANNELS = backend.isOpenGL and 4 or 1
 
 --- A picture this library did not draw itself: a texture somebody else rendered -- another
 --- renderer built on hood, a shader of an app's own -- or one this library made to be drawn into.

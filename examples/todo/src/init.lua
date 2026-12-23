@@ -57,6 +57,7 @@ local EMPTY = sty():w("auto"):fg("#5c6473")
 ---@field done boolean
 
 ---@alias TodoMessage
+--- | { type: "windowCreated" }
 --- | { type: "draft", value: string }
 --- | { type: "add", value: string }
 --- | { type: "scroll", by: number }
@@ -238,7 +239,7 @@ function App:update(message, window)
 		if index then
 			table.remove(self.todos, index)
 		end
-	else
+	elseif kind ~= "windowCreated" then
 		assertNever(kind)
 	end
 

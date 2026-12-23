@@ -106,7 +106,17 @@ local function wallClock()
 	end
 end
 
-local primary = ffi.os == "Windows" and performanceCounter() or clockGettime(CLOCK_IDS[ffi.os] or 0)
+--- The page's own clock. The C library's is there, too, but its struct is another one.
+---@return fun(): number
+local function pageClock()
+	local web = require("web")
+
+	return function() return web.now() / 1000 end
+end
+
+local isWeb = jit.arch == "wasm32"
+local primary = isWeb and pageClock()
+	or (ffi.os == "Windows" and performanceCounter() or clockGettime(CLOCK_IDS[ffi.os] or 0))
 local fallbackClock = wallClock()
 local fallback = assert(fallbackClock)
 

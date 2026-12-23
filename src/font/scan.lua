@@ -27,6 +27,7 @@ local scan = {}
 -- class of the same name: a face is what a lookup answers with.
 
 local isWindows = ffi.os == "Windows"
+local isWeb = jit.arch == "wasm32"
 local SEP = isWindows and "\\" or "/"
 
 --- The entries in a directory, or nothing where the path is not one. `fs` owns the platform's own
@@ -92,6 +93,16 @@ local function platformDirs(env)
 	-- the user's home: an app's own files are not where the platform's typefaces live.
 	if jit.android then
 		return { "/system/fonts", "/product/fonts", "/system_ext/fonts" }
+	end
+
+	-- A page cannot read the machine's fonts. It has the ones that come with it, or the one that
+	-- the build left for an app without any.
+	if isWeb then
+		if not fs.isdir("fonts") then
+			fs.mkdir("fonts")
+			fs.write("fonts/Roboto.ttf", require("wonderland.font.roboto"))
+		end
+		return { "fonts" }
 	end
 
 	---@type string
@@ -165,7 +176,7 @@ end
 
 -- FreeType and HarfBuzz both read the weight to open a variable font at from the upper half of a
 -- face's index. The other platforms' readers take the index as a place in a collection alone.
-local OPENS_INSTANCES = jit.os == "Linux" and rawget(jit, "android") ~= true
+local OPENS_INSTANCES = isWeb or (jit.os == "Linux" and rawget(jit, "android") ~= true)
 
 --- Every face of one font file, added to the index. A file that is not a font, that is cut off, or
 --- that holds no name to be found by is skipped rather than raised: a font directory holds whatever

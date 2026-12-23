@@ -45,7 +45,8 @@ end
 ---@param env { [string]: string? }?
 ---@return string?
 function cache.path(env)
-	if jit.android then return nil end
+	-- What a page writes is gone when it is loaded again.
+	if jit.android or jit.arch == "wasm32" then return nil end
 
 	if isWindows then
 		local base = nonEmpty(variable(env, "LOCALAPPDATA"))

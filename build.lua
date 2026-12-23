@@ -18,7 +18,9 @@ local sep = string.sub(package.config, 1, 1)
 -- hood's OpenGL backend compiles GLSL itself, so it takes the source text, while
 -- vulkan takes SPIR-V, which has to be compiled here. The runtime picks the flavor off
 -- the same variable, so a build has to agree with the run: vulkan unless OPENGL is set.
-local isVulkan = os.getenv("OPENGL") == nil
+-- The web only has WebGPU, whose WGSL shaders are embedded as they are.
+local isWeb = build.target:find("^wasm32") ~= nil
+local isVulkan = not isWeb and os.getenv("OPENGL") == nil
 
 --- Whether a tool is on PATH. lde runs a build's shell commands with cmd.exe on windows
 --- and sh everywhere else, which is what the two spellings of "is it there" are for.
@@ -92,7 +94,7 @@ end
 local function embedShader(name, stage)
 	local source = "shaders" .. sep .. name
 	local module = "shaders" .. sep .. (name:gsub("%.", sep))
-	local flavors = { "glsl" }
+	local flavors = isWeb and { "wgsl" } or { "glsl" }
 
 	if spirv then
 		build:sh(string.format(spirv.command, stage, source, source))
@@ -111,6 +113,18 @@ end
 
 embedShader("main.vert", "vert")
 embedShader("main.frag", "frag")
+
+-- A page cannot read the machine's fonts, so an app that brings none is drawn in this one:
+-- Roboto, all weights of it, which has the Latin, Greek and Cyrillic scripts.
+if isWeb then
+	local commit = "ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9"
+	local cached = build.cacheDir .. "/roboto-" .. commit .. ".ttf"
+	if not build:exists(cached) then
+		build:write(cached, build:fetch("https://raw.githubusercontent.com/google/fonts/" .. commit
+			.. "/ofl/roboto/Roboto%5Bwdth,wght%5D.ttf"))
+	end
+	build:write("font" .. sep .. "roboto.lua", 'return "' .. toLuaLiteral(build:read(cached)) .. '"')
+end
 
 -- Anything under assets becomes a module of the same name, for fonts and icons a
 -- caller wants embedded.
