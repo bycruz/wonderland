@@ -123,7 +123,7 @@ local CUTS_KEPT = 8
 ---@field const spec wonderland.FontSpec # What it was resolved from, for a style to change one part of
 ---@field atlases wonderland.font.Atlas[] # The faces that have been read, the named one first
 ---@field pixelHeight number # What every face of the chain is read at, which is what a piece is shaped at
----@field glyphs table<number, { atlas: wonderland.font.Atlas, glyph: wonderland.font.Glyph }>
+---@field chosen table<number, wonderland.font.Atlas> # Which face draws each character seen so far
 ---@field ascent number
 ---@field descent number
 ---@field lineHeight number
@@ -163,7 +163,7 @@ function Font.new(primary, opts)
 	spec = opts.spec,
 	atlases = { primary},
 	pixelHeight = primary.pixelHeight,
-	glyphs = {},
+	chosen = {},
 	ascent = primary.ascent,
 	descent = primary.descent,
 	lineHeight = primary.lineHeight,
@@ -261,23 +261,23 @@ function Font:atlasAfter(codepoint)
 	return first
 end
 
---- Where a character is drawn from and where it was packed. Kept: one lookup a character the first
---- time a line is measured and nothing after that.
+--- The face that draws a character, kept: one look at the chain a character the first time a line holds
+--- it and nothing after that. Its ink is not asked for here. A shaped line is drawn by the glyphs the
+--- shaper names, and one packed for the character as well would be there twice and drawn once.
 ---@param codepoint number
----@return { atlas: wonderland.font.Atlas, glyph: wonderland.font.Glyph }
-function Font:glyphFor(codepoint)
-	local known = self.glyphs[codepoint]
+---@return wonderland.font.Atlas
+function Font:drawnBy(codepoint)
+	local known = self.chosen[codepoint]
 
 	if known ~= nil then
 		return known
 	end
 
 	local atlas = self:atlasFor(codepoint)
-	local entry = { atlas = atlas, glyph = atlas:glyph(codepoint)}
 
-	self.glyphs[codepoint] = entry
+	self.chosen[codepoint] = atlas
 
-	return entry
+	return atlas
 end
 
 -- The characters of the line being measured, and the byte each of them starts at: what every pass
@@ -364,7 +364,7 @@ local function shapeAll(self, text, count)
 			line = line + 1
 			lineBase = starts[at + 1]
 		else
-			local atlas = self:glyphFor(codepoint).atlas
+			local atlas = self:drawnBy(codepoint)
 			local piece = pieceCount > 0 and pieces[pieceCount] or nil
 
 			if piece == nil or piece.atlas ~= atlas or piece.line ~= line then
@@ -574,7 +574,7 @@ function Font:getRun(text, maxWidth)
 			-- A line too wide for its room is cut to it, with an ellipsis where it was cut: what is kept
 			-- is what fits beside the ellipsis, so the cut is where the pen stops fitting.
 			if maxWidth ~= nil and width > maxWidth then
-				local dots = self:glyphFor(ELLIPSIS).glyph
+				local dots = self:drawnBy(ELLIPSIS):glyph(ELLIPSIS)
 				local budget = maxWidth - dots.advance
 				local kept, used = 0, 0.0
 
@@ -721,7 +721,7 @@ function Font:releaseAtlases()
 		self.pending[#self.pending + 1] = { source[1], source[2] }
 	end
 
-	self.glyphs = {}
+	self.chosen = {}
 	self.runs = {}
 	self.runCount = 0
 	self.recent = nil
