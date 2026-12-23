@@ -269,6 +269,20 @@ test.it("reads a byte that starts nothing as the character that says so", functi
 	test.equal(truncated, 0xFFFD, "a sequence the string ends in the middle of is not text either")
 end)
 
+-- LuaJIT writes a nought into every byte of a buffer it makes, so a sheet of its own would be a quarter
+-- of a megabyte of memory in use before a glyph is packed.
+test.it("makes a sheet's pixels outside the Lua heap", function()
+	collectgarbage()
+	collectgarbage("stop")
+	local before = collectgarbage("count")
+	local sheet = Sheets.new():make(false, 10)
+	local grown = collectgarbage("count") - before
+	collectgarbage("restart")
+
+	test.truthy(grown * 1024 < sheet.width * sheet.height / 4, grown .. " KiB")
+	test.equal(sheet.pixels[sheet.width * sheet.height - 1], 0, "and they start as nothing")
+end)
+
 test.it("packs a glyph the first time it is asked for", function()
 	local atlas = Atlas.new(aFaceOf({ 0x41 }, 8), 16)
 
@@ -322,6 +336,35 @@ test.it("grows the picture for a character taller than it", function()
 	test.greater(glyph.width, 0, "the glyph bigger than the sheet it started with is packed")
 	test.equal(assert(atlas.sheets.coverage).width, 128, "in a sheet grown to hold it")
 	test.equal(glyph.advance, 8, "and the line still flows")
+end)
+
+-- Drawing a line packs its glyphs by the numbers the shaper gave them. One packed for the character as
+-- well takes the same room in the sheet and is never drawn.
+test.skipIf(fontPath == nil)("packs each letter of a shaped line once", function()
+	local sheets = Sheets.new()
+	local atlas = assert(Atlas.fromPath({ pixelHeight = 18, sheets = sheets }, assert(fontPath)))
+	local font = Font.new(atlas, { spec = { pixelHeight = 18 }, load = function(_, _) return nil end })
+	font:getRun("AAAA")
+
+	local packed = 0
+	for _, glyph in pairs(atlas.glyphIds) do packed = packed + Sheets.area(glyph.width, glyph.height) end
+	test.greater(packed, 0)
+	test.equal(sheets.livePixels, packed)
+end)
+
+test.it("keeps a glyph in less than a table of its fields takes", function()
+	local codepoints = {}
+	for codepoint = 0x100, 0x500 do codepoints[#codepoints + 1] = codepoint end
+	local atlas = Atlas.new(aFaceOf(codepoints, 8), 16)
+
+	collectgarbage()
+	local before = collectgarbage("count")
+	for _, codepoint in ipairs(codepoints) do atlas:glyph(codepoint) end
+	collectgarbage()
+	collectgarbage()
+	local each = (collectgarbage("count") - before) * 1024 / #codepoints
+
+	test.truthy(each < 250, each .. " bytes a glyph")
 end)
 
 test.it("measures a line as one run of glyphs", function()

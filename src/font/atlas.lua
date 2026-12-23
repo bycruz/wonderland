@@ -2,6 +2,7 @@
 -- when a character is first drawn rather than when the atlas is made, so any string an app hands
 -- over is drawable. The pictures are the screen's rather than the atlas's -- see
 -- `wonderland.font.sheets` -- and which one a glyph is in is written into the glyph.
+local ffi = require("ffi")
 local reader = require("wonderland.font.reader")
 local Sheets = require("wonderland.font.sheets")
 local utf8 = require("utf8")
@@ -16,6 +17,18 @@ local MAX_PIXELS = 16 * 512 * 512
 -- is drawn at is spread over two of them by the sampler. At four, a copy is never more than an eighth
 -- of a pixel from where the pen is, which is a fraction of a pixel of softness at any size.
 local PHASES = 4
+
+-- One glyph, as `wonderland.font.Glyph` says below. A struct because a session draws thousands of them: a
+-- table of this many fields is four times the size.
+local newGlyph = ffi.typeof([[
+	struct {
+		double u0, v0, u1, v1;
+		double advance, left, top;
+		uint32_t texture;
+		int32_t x, y, width, height;
+		bool colour;
+	}
+]])
 
 --- One glyph, packed: where its ink is in its sheet and where that ink sits against the pen and
 --- the baseline.
@@ -32,7 +45,7 @@ local PHASES = 4
 ---@field advance number # How far the pen moves for it, in whole pixels
 ---@field left number # Where the ink starts from the pen, in whole pixels
 ---@field top number # And from the baseline, downwards, in whole pixels
----@field colour boolean? # Whether the picture is its own colours rather than a shape to draw in one
+---@field colour boolean # Whether the picture is its own colours rather than a shape to draw in one
 
 --- One face at one pixel height, and the glyphs of it that have been drawn.
 ---@class wonderland.font.Atlas
@@ -242,21 +255,10 @@ function Atlas:pack(ink, advance)
 	local fits = width > 0 and height > 0 and self.usedPixels + area <= MAX_PIXELS
 
 	---@type wonderland.font.Glyph
-	local glyph = {
-		texture = 0,
-		x = 0,
-		y = 0,
-		width = 0,
-		height = 0,
-		u0 = 0,
-		v0 = 0,
-		u1 = 0,
-		v1 = 0,
-		advance = advance,
-		left = ink.left,
-		top = ink.top,
-		colour = ink.colour or nil,
-	}
+	local glyph = newGlyph() --[[@as wonderland.font.Glyph]]
+
+	glyph.advance, glyph.left, glyph.top = advance, ink.left, ink.top
+	glyph.colour = ink.colour == true
 
 	if fits then
 		pixels = assert(pixels)

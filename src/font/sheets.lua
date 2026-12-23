@@ -15,6 +15,29 @@
 -- colours, four bytes a pixel. What holds one is not room for the other.
 local ffi = require("ffi")
 
+-- Named here so that another module's declaration of either cannot clash with these.
+ffi.cdef [[
+	void *wl_sheet_calloc(size_t count, size_t size) __asm__("calloc");
+	void wl_sheet_free(void *pointer) __asm__("free");
+]]
+
+---@class wonderland.font.SheetMemory
+---@field wl_sheet_calloc fun(count: number, size: number): ffi.ptr<ffi.uint8_t>
+---@field wl_sheet_free fun(pointer: ffi.ptr<ffi.uint8_t>)
+local C = ffi.C --[[@as wonderland.font.SheetMemory]]
+
+--- The pixels of a sheet, all nought. They come from the C library rather than from LuaJIT because a
+--- block this size is fresh from the system there: the rows no glyph has reached are nothing the process
+--- holds, where LuaJIT writes a nought into every one of them.
+---@param bytes number
+---@return ffi.ptr<ffi.uint8_t>
+local function blank(bytes)
+	local pointer = C.wl_sheet_calloc(1, bytes)
+	assert(pointer ~= nil, "Out of memory for a sheet of glyphs")
+
+	return ffi.gc(ffi.cast("uint8_t *", pointer), C.wl_sheet_free) --[[@as ffi.ptr<ffi.uint8_t>]]
+end
+
 --- How many bytes a pixel of a sheet takes: one where the sheet is coverage only, which is what a
 --- glyph of a shape is, and four where it is a picture's own colours.
 local COVERAGE_BYTES = 1
@@ -112,7 +135,7 @@ function Sheets:make(colour, least)
 	end
 
 	local channels = colour and COLOUR_BYTES or self.coverageChannels
-	local pixels = ffi.new("uint8_t[?]", side * side * channels)
+	local pixels = blank(side * side * channels)
 
 	if not colour and channels == COLOUR_BYTES then
 		-- What the shader multiplies by the text colour is white, so the sheet is white everywhere
