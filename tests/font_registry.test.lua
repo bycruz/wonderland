@@ -10,8 +10,10 @@
 -- `string.pack` is Lua 5.3's and this LuaJIT does not backport it, and every field these fonts need
 -- is two or four bytes wide, which is the whole of what the two helpers at the top do.
 local ffi = require("ffi")
+local fs = require("fs")
 local test = require("lde-test")
 local jit = require("jit")
+local cache = require("wonderland.font.cache")
 local sfnt = require("wonderland.font.sfnt")
 local Registry = require("wonderland.font.registry")
 local scan = require("wonderland.font.scan")
@@ -694,4 +696,284 @@ test.skipIf(isWindows or jit.android == true)("takes the default data directory 
 	test.truthy(holds(dirs, home .. "/.fonts"), "and fonts kept in the home directory itself are looked in")
 
 	removeDir(home)
+end)
+
+--- Runs a registry scan with `io.open` watched, and returns the faces and every path it opened that
+--- `shouldCount` matched. This is how a test says a cached registry did not touch a font file.
+---@param fn fun(): wonderland.font.Face[]
+---@param shouldCount fun(path: string): boolean
+local function withoutOpening(fn, shouldCount)
+	local originalOpen = io.open
+	local opened = {}
+
+	io.open = function(path, mode, ...)
+		if shouldCount(path) then opened[#opened + 1] = path end
+
+		return originalOpen(path, mode, ...)
+	end
+
+	local ok, faces = pcall(fn)
+
+	io.open = originalOpen
+
+	if not ok then error(faces) end
+
+	return faces, opened
+end
+
+--- Directory modification times from `fs` are whole seconds, so a change made inside the same
+--- second as the scan is not visible to the check until the clock moves on.
+---@param dir string
+local function waitForNextDirectoryTick(dir)
+	local before = assert(fs.stat(dir)).modifyTime
+
+	while os.time() <= before do
+		os.execute(isWindows and "ping -n 2 127.0.0.1 >nul" or "sleep 0.1")
+	end
+end
+
+---@param path string
+---@param content string
+local function writeWholeFile(path, content)
+	local handle = assert(io.open(path, "wb"))
+
+	handle:write(content)
+	handle:close()
+end
+
+---@param path string
+---@return string
+local function readWholeFile(path)
+	local handle = assert(io.open(path, "rb"))
+	local content = assert(handle:read("*a"))
+
+	handle:close()
+
+	return content
+end
+
+---@param path string
+local function isFontPath(path)
+	local extension = (path:match("%.[^%.\\/]+$") or ""):lower()
+
+	return extension == ".ttf" or extension == ".otf" or extension == ".ttc" or extension == ".otc"
+end
+
+test.it("loads the faces a previous registry saved without opening a font file", function()
+	local dir = fontsDir({
+		{ name = "Shared.ttf", data = buildFont({ family = "Shared Sans" }) },
+		{ name = "SharedBold.ttf", data = buildFont({ family = "Shared Sans", weight = 700 }) },
+		{ name = "Pair.ttc", data = buildCollection({
+			buildFont({ family = "Paired Sans" }),
+			buildFont({ family = "Paired Sans", weight = 700 }),
+		}) },
+	})
+	local cacheRoot = fontsDir({})
+	local cachePath = cacheRoot .. "/wonderland/fonts.cache"
+
+	local first = Registry.new({ dirs = { dir }, cache = cachePath }):faces()
+	local secondRegistry = Registry.new({ dirs = { dir }, cache = cachePath })
+	local second, opened = withoutOpening(function() return secondRegistry:faces() end,
+		function(path) return path:sub(1, #dir) == dir end)
+
+	test.equal(#opened, 0, "a valid cache is read without opening a font file")
+	test.deepEqual(second, first, "the cached faces are the same faces")
+	test.truthy(rawequal(itemAt(second, 1).path, itemAt(second, 2).path),
+		"faces of one collection share the file path string")
+	test.truthy(rawequal(itemAt(second, 3).family, itemAt(second, 4).family),
+		"faces of one family share the family string")
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("notices a font added and a font removed since the cached scan", function()
+	local dir = fontsDir({ { name = "First.ttf", data = buildFont({ family = "First Sans" }) } })
+	local cacheRoot = fontsDir({})
+	local cachePath = cacheRoot .. "/wonderland/fonts.cache"
+
+	test.equal(#Registry.new({ dirs = { dir }, cache = cachePath }):faces(), 1)
+
+	waitForNextDirectoryTick(dir)
+	writeFile(dir, "Second.ttf", buildFont({ family = "Second Sans" }))
+
+	local added = Registry.new({ dirs = { dir }, cache = cachePath }):faces()
+	test.equal(#added, 2, "a font installed after the cache was written is found")
+
+	waitForNextDirectoryTick(dir)
+	os.remove(dir .. "/First.ttf")
+
+	local removed = Registry.new({ dirs = { dir }, cache = cachePath }):faces()
+	test.equal(#removed, 1, "a font removed after the cache was written is gone")
+	test.equal(itemAt(removed, 1).family, "Second Sans")
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("notices a font replaced in place, even at the same size", function()
+	local before = buildFont({ family = "Early Sans" })
+	local after = buildFont({ family = "After Sans" })
+	test.equal(#before, #after, "the replacement is the same size, so only its time and name differ")
+
+	local dir = fontsDir({ { name = "Replaced.ttf", data = before } })
+	local cacheRoot = fontsDir({})
+	local cachePath = cacheRoot .. "/wonderland/fonts.cache"
+
+	test.equal(itemAt(Registry.new({ dirs = { dir }, cache = cachePath }):faces(), 1).family, "Early Sans")
+
+	waitForNextDirectoryTick(dir)
+	writeFile(dir, "Replaced.ttf", after)
+
+	local faces = Registry.new({ dirs = { dir }, cache = cachePath }):faces()
+	test.equal(#faces, 1)
+	test.equal(itemAt(faces, 1).family, "After Sans", "a replacement in place is noticed")
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("scans again when the cache is corrupt, truncated or from another version", function()
+	local dir = fontsDir({ { name = "Cached.ttf", data = buildFont({ family = "Cached Sans" }) } })
+	local cacheRoot = fontsDir({})
+	local cachePath = cacheRoot .. "/wonderland/fonts.cache"
+
+	local expected = Registry.new({ dirs = { dir }, cache = cachePath }):faces()
+	local content = readWholeFile(cachePath)
+
+	local corrupted = content:gsub("Cached Sans", "Xached Sans", 1)
+	local wrongVersion = content:gsub("^(WONDERLAND%-FONT%-CACHE)\t1\t", "%1\t999\t", 1)
+	test.truthy(corrupted ~= content, "the corrupt file differs from the saved one")
+	test.truthy(wrongVersion ~= content, "the wrong-version file differs from the saved one")
+
+	local cases = {
+		{ name = "garbage", content = "this is not a font cache\n" },
+		{ name = "a changed byte", content = corrupted },
+		{ name = "truncated", content = content:sub(1, math.floor(#content / 2)) },
+		{ name = "another version", content = wrongVersion },
+	}
+
+	for _, case in ipairs(cases) do
+		writeWholeFile(cachePath, case.content)
+
+		local registry = Registry.new({ dirs = { dir }, cache = cachePath })
+		local faces, opened = withoutOpening(function() return registry:faces() end,
+			function(path) return isFontPath(path) end)
+
+		test.equal(#opened, 1, case.name .. " falls back to reading the font file")
+		test.deepEqual(faces, expected, case.name .. " still answers with the scanned faces")
+	end
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("keeps finding a font installed while running after a clear", function()
+	local dir = fontsDir({ { name = "First.ttf", data = buildFont({ family = "First Sans" }) } })
+	local cacheRoot = fontsDir({})
+	local cachePath = cacheRoot .. "/wonderland/fonts.cache"
+	local registry = Registry.new({ dirs = { dir }, cache = cachePath })
+
+	test.equal(#registry:faces(), 1)
+
+	writeFile(dir, "Second.ttf", buildFont({ family = "Second Sans" }))
+	registry:clear()
+
+	test.equal(#registry:faces(), 2, "a clear looks again rather than trusting the cache")
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("uses the platform cache when a registry looks at the machine's own directories", function()
+	if jit.android then return end
+
+	local cacheRoot = fontsDir({})
+	local env = {
+		HOME = cacheRoot .. "/home",
+		XDG_CACHE_HOME = cacheRoot .. "/xdg",
+		XDG_DATA_HOME = cacheRoot .. "/data",
+		LOCALAPPDATA = cacheRoot .. "/local",
+	}
+	local path = cache.path(env)
+	test.truthy(path, "the platform has a place for the cache")
+
+	local first = Registry.new({ env = env }):faces()
+	local file = io.open(assert(path), "rb")
+	test.truthy(file ~= nil, "the platform registry writes the cache")
+	if file ~= nil then file:close() end
+
+	local second, opened = withoutOpening(function() return Registry.new({ env = env }):faces() end,
+		isFontPath)
+
+	test.equal(#opened, 0, "a second platform registry reads the cache without opening fonts")
+	test.equal(#second, #first)
+	test.deepEqual(second, first)
+
+	removeDir(cacheRoot)
+end)
+
+test.it("does not mind a cache location that cannot be written", function()
+	local dir = fontsDir({ { name = "Fine.ttf", data = buildFont({ family = "Fine Sans" }) } })
+	local blockerRoot = fontsDir({})
+	local blocker = blockerRoot .. "/not-a-directory"
+
+	writeWholeFile(blocker, "in the way")
+
+	local registry = Registry.new({ dirs = { dir }, cache = blocker .. "/wonderland/fonts.cache" })
+	local faces = registry:faces()
+
+	test.equal(#faces, 1)
+	test.equal(itemAt(faces, 1).family, "Fine Sans")
+
+	removeDir(dir)
+	removeDir(blockerRoot)
+end)
+
+test.it("does not cache directories given by the caller unless it is given a cache path", function()
+	local dir = fontsDir({ { name = "Private.ttf", data = buildFont({ family = "Private Sans" }) } })
+	local cacheRoot = fontsDir({})
+	local env = {
+		HOME = cacheRoot .. "/home",
+		XDG_CACHE_HOME = cacheRoot .. "/xdg",
+		LOCALAPPDATA = cacheRoot .. "/local",
+	}
+
+	-- A registry with its own directories must ignore the platform cache path.
+	Registry.new({ dirs = { dir }, env = env }):faces()
+
+	local path = cache.path(env)
+	if path ~= nil then
+		local file = io.open(path, "rb")
+		test.equal(file, nil, "no cache file is written for a registry with its own directories")
+		if file ~= nil then file:close() end
+	end
+
+	removeDir(dir)
+	removeDir(cacheRoot)
+end)
+
+test.it("derives the cache location from the platform's variable", function()
+	local env = {
+		HOME = "/home/someone",
+		XDG_CACHE_HOME = "/home/someone/.cache-custom",
+		LOCALAPPDATA = "C:\\Users\\someone\\AppData\\Local",
+	}
+	local path = cache.path(env)
+
+	if jit.android then
+		test.equal(path, nil, "android keeps no font cache")
+		return
+	end
+
+	if isWindows then
+		test.equal(path, "C:\\Users\\someone\\AppData\\Local\\wonderland\\fonts.cache")
+	elseif ffi.os == "OSX" then
+		test.equal(path, "/home/someone/Library/Caches/wonderland/fonts.cache")
+	else
+		test.equal(path, "/home/someone/.cache-custom/wonderland/fonts.cache")
+		test.equal(cache.path({ HOME = "/home/someone" }), "/home/someone/.cache/wonderland/fonts.cache",
+			"without XDG_CACHE_HOME the cache is in the home directory")
+		test.equal(cache.path({}), nil, "with neither variable there is nowhere to keep a cache")
+	end
 end)

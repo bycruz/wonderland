@@ -16,6 +16,12 @@ local sfnt = require("wonderland.font.sfnt")
 
 local scan = {}
 
+--- What a walk's result depends on, so a cached copy can be checked before it is used.
+---@class wonderland.font.ScanDeps
+---@field dirs { path: string, mtime: number }[] # Every directory listed and when it last changed
+---@field files { path: string, size: number, mtime: number }[] # Every font file opened and its identity
+---@field missing string[] # Every given directory that did not exist
+
 -- One face of one font file, as a walk finds it: which file, which font in it, and what it says it
 -- is called. It is the registry's `wonderland.font.Face`, which reader.lua declares, not a second
 -- class of the same name: a face is what a lookup answers with.
@@ -166,10 +172,17 @@ local OPENS_INSTANCES = jit.os == "Linux" and rawget(jit, "android") ~= true
 --- has been put in it, and a file nothing can read is a font missing from a list, not a crash.
 ---@param path string
 ---@param faces wonderland.font.Face[]
-local function indexFile(path, faces)
+---@param deps wonderland.font.ScanDeps
+local function indexFile(path, faces, deps)
+	local stat = fs.stat(path)
 	local file = io.open(path, "rb")
 
 	if file == nil then return end
+
+	if stat ~= nil then
+		deps.files[#deps.files + 1] = { path = path, size = tonumber(stat.size),
+			mtime = tonumber(stat.modifyTime) }
+	end
 
 	local reader = readerOf(file)
 	local offsets = sfnt.offsets(reader)
@@ -205,6 +218,24 @@ local NOT_FONTS = {
 	locale = true, mime = true, pixmaps = true,
 }
 
+-- A listed directory and its modification time, taken before the listing so a file added while the
+-- walk runs makes the next check see a newer directory rather than a cache missing it.
+---@param dir string
+---@param deps wonderland.font.ScanDeps
+---@return fs.DirEntry[]?
+local function listRecorded(dir, deps)
+	local stat = fs.stat(dir)
+	local listing = listDir(dir)
+
+	if listing == nil then return nil end
+
+	if stat ~= nil then
+		deps.dirs[#deps.dirs + 1] = { path = dir, mtime = tonumber(stat.modifyTime) }
+	end
+
+	return listing
+end
+
 --- Walks a directory and everything under it, indexing every font file. A listing that was handed in
 --- is used rather than made again: a directory is listed once, and what comes back says both what is
 --- in it and that it is a directory at all.
@@ -212,23 +243,26 @@ local NOT_FONTS = {
 ---@param faces wonderland.font.Face[]
 ---@param entries fs.DirEntry[]?
 ---@param level number
-local function walk(dir, faces, entries, level)
-	local listing = entries ?? listDir(dir)
+---@param deps wonderland.font.ScanDeps
+local function walk(dir, faces, entries, level, deps)
+	local listing = entries
 
-	if listing == nil or level > MAX_DEPTH then return end
+	if listing == nil then
+		if level > MAX_DEPTH then return end
+		listing = listRecorded(dir, deps)
+		if listing == nil then return end
+	end
 
 	for _, entry in ipairs(listing) do
 		local path = dir .. SEP .. entry.name
 		local isDirectory = entry.type == "dir" or (entry.type ~= "file" and fs.isdir(path))
 
 		if isDirectory then
-			if NOT_FONTS[entry.name:lower()] == nil then
-				local inside = listDir(path)
-
-				if inside ~= nil then walk(path, faces, inside, level + 1) end
+			if NOT_FONTS[entry.name:lower()] == nil and level < MAX_DEPTH then
+				walk(path, faces, nil, level + 1, deps)
 			end
 		elseif FONT_FILES[((entry.name:match("%.[^%.]+$") or ""):lower())] then
-			indexFile(path, faces)
+			indexFile(path, faces, deps)
 		end
 	end
 end
@@ -237,19 +271,32 @@ end
 --- registry keeps one index of a machine -- several directories of it, and a directory listed once
 --- however many paths lead to it -- so what a walk finds goes into the list it is already holding.
 ---
+--- Beside the faces, what the result depends on is recorded: every directory listed, every font file
+--- opened, and every given directory that was not there. A cached index is checked against those
+--- before it is used.
+---
 --- The order is the filesystem's, which is not something two runs agree on: what sorts them is the
 --- registry, which is where what a lookup answers with is decided.
 ---@param dirs string[]
 ---@param into wonderland.font.Face[]?
----@return wonderland.font.Face[]
-function scan.faces(dirs, into)
+---@param deps wonderland.font.ScanDeps?
+---@return wonderland.font.Face[] faces
+---@return wonderland.font.ScanDeps deps
+function scan.faces(dirs, into, deps)
 	local faces = into or {}
+	local records = deps or { dirs = {}, files = {}, missing = {} }
 
 	for _, dir in ipairs(dirs) do
-		walk(dir, faces, nil, 0)
+		local listing = listRecorded(dir, records)
+
+		if listing == nil then
+			records.missing[#records.missing + 1] = dir
+		else
+			walk(dir, faces, listing, 0, records)
+		end
 	end
 
-	return faces
+	return faces, records
 end
 
 return scan

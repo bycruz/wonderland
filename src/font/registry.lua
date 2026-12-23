@@ -23,6 +23,7 @@
 -- and they are two modules of their own: `wonderland.font.scan` walks the directories and
 -- `wonderland.font.fontconfig` asks the machine. What is left here is the index they fill and the
 -- lookup a name comes to.
+local cache = require("wonderland.font.cache")
 local fontconfig = require("wonderland.font.fontconfig")
 local scan = require("wonderland.font.scan")
 
@@ -167,6 +168,8 @@ local GENERIC = {
 ---@class Registry
 ---@field dirs string[] # Where fonts are looked for
 ---@field isPlatform boolean # Whether those are this machine's own directories
+---@field cachePath string? # Where the index is kept between launches, where one is kept
+---@field isForced boolean # Whether the next face list must be scanned rather than loaded
 ---@field index wonderland.font.Face[]? # What the last scan found, in order
 ---@field familyList string[] # The distinct families in it
 ---@field byFamily table<string, wonderland.font.Face[]> # By family, case folded
@@ -179,13 +182,21 @@ Registry.__index = Registry
 
 --- A registry over a machine's fonts, or over directories of the caller's. Nothing is looked for
 --- here: the index is built by the first lookup that needs it.
----@param opts { dirs: string[]?, roots: string[]? }?
+---@param opts { dirs: string[]?, roots: string[]?, env: { [string]: string? }?, cache: string? }?
 ---@return Registry
 function Registry.new(opts)
 	local dirs, isPlatform = scan.dirs(opts)
+	local cachePath = nil
 
-	return setmetatable({ dirs = dirs, isPlatform = isPlatform, familyList = {}, byFamily = {},
-		byName = {}, memo = {}, scriptMemo = {} }, Registry)
+	if opts ~= nil and opts.cache ~= nil then
+		cachePath = opts.cache
+	elseif isPlatform then
+		cachePath = cache.path(opts and opts.env)
+	end
+
+	return setmetatable({ dirs = dirs, isPlatform = isPlatform, cachePath = cachePath,
+		isForced = false, familyList = {}, byFamily = {}, byName = {}, memo = {}, scriptMemo = {} },
+		Registry)
 end
 
 --- Every face on this machine, in order: by family, then by weight, then upright before italic. This
@@ -196,20 +207,44 @@ function Registry:faces()
 
 	if known ~= nil then return known end
 
-	---@type wonderland.font.Face[]
-	local faces = {}
 	---@type string[]
-	local families = {}
+	local dirs = {}
 	local seen = {}
 
 	for _, dir in ipairs(self.dirs) do
 		if seen[dir] == nil then
 			seen[dir] = true
-			scan.faces({ dir }, faces)
+			dirs[#dirs + 1] = dir
 		end
 	end
 
-	table.sort(faces, inOrder)
+	---@type wonderland.font.Face[]?
+	local cached = nil
+
+	if self.cachePath ~= nil and not self.isForced then
+		cached = cache.load(self.cachePath, dirs)
+	end
+
+	---@type wonderland.font.Face[]
+	local faces
+
+	if cached ~= nil then
+		faces = cached
+	else
+		local deps
+
+		faces, deps = scan.faces(dirs)
+		table.sort(faces, inOrder)
+
+		if self.cachePath ~= nil then
+			cache.save(self.cachePath, dirs, deps, faces)
+		end
+	end
+
+	self.isForced = false
+
+	---@type string[]
+	local families = {}
 
 	self.index = faces
 	self.familyList = families
@@ -242,6 +277,7 @@ end
 --- running is a font the next scan finds.
 function Registry:clear()
 	self.index = nil
+	self.isForced = true
 	self.defaultLookup = nil
 	self.familyList = {}
 	self.byFamily = {}
