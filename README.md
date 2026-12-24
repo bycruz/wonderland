@@ -86,6 +86,37 @@ local ICON = wonderland.sty():font(icons):text(20)
 The name is resolved before the machine's fonts; if the face lacks a glyph, the machine's own sans
 follows it.
 
+## Fonts on the web
+
+A page cannot read the fonts of the machine. Wonderland brings Roboto for it, and finds every font in
+the directory `fonts` of the app, which has to be named in `lde.json`:
+
+```json
+"web": { "files": ["fonts"] }
+```
+
+Characters which none of them has are drawn as boxes: text in Chinese, Japanese or Korean needs a font
+like Noto Sans SC. For emoji, take a font with vector glyphs, like `Noto-COLRv1.ttf` of
+[Noto Emoji](https://github.com/googlefonts/noto-emoji). `NotoColorEmoji.ttf` is made of PNG files,
+which cannot be read there.
+
+## Phones and other sharp screens
+
+All sizes are in pixels of the screen, and so is the text. On a phone, or in a browser on a sharp
+screen, one point is two or three of them: multiply by `window.scale` of the window that `view` gets,
+which is nil on the platforms that have no such thing.
+
+```lua
+function App:view(window)
+	local scale = window.scale or 1
+	return div():style(sty():h(48 * scale):text(16 * scale)):children("Row")
+end
+```
+
+A tap is a click, and a finger scrolls a box with `:onScroll(function(by, to) ... end)`: `by` is how far a
+wheel turned, in notches, and `to` the place a finger or the bar wants, in pixels. The box needs a
+`:bar(...)` in its style for that. There is no on-screen keyboard yet.
+
 ## Memory
 
 What a screen costs, reported by the app itself:
