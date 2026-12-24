@@ -329,6 +329,17 @@ test.it("makes another picture when one fills up", function()
 	test.truthy(#atlas.sheets.textures <= 16, "and no more of them than the glyphs need")
 end)
 
+test.it("puts the first picture after shapes on a sheet of its own", function()
+	local sheets = Sheets.new()
+	local shapes = sheets:room(10, 10, false)
+	local pictures = sheets:room(10, 10, true)
+
+	test.equal(shapes.channels, 1)
+	test.equal(pictures.channels, 4)
+	test.equal(sheets:room(10, 10, false), shapes)
+	test.equal(sheets:room(10, 10, true), pictures)
+end)
+
 test.it("grows the picture for a character taller than it", function()
 	local atlas = Atlas.new(aFace({ [0x41] = true }, 8, 40), 16, { sheets = Sheets.new(nil, 16) })
 	local glyph = atlas:glyph(0x41)

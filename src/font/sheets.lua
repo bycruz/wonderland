@@ -206,7 +206,10 @@ end
 ---@return number x
 ---@return number y
 function Sheets:room(width, height, colour)
-	local sheet = colour and self.colours or self.coverage
+	-- Not `and` and `or`: before the first picture there is no sheet for one, and a sheet of coverage
+	-- has a quarter of the memory.
+	local sheet = self.coverage
+	if colour then sheet = self.colours end
 
 	if sheet == nil or not takeRoom(sheet, width, height) then
 		-- What is left of the full one is let go of: its pixels are written with the next frame,

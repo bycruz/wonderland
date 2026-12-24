@@ -95,14 +95,15 @@ local function platformDirs(env)
 		return { "/system/fonts", "/product/fonts", "/system_ext/fonts" }
 	end
 
-	-- A page cannot read the machine's fonts. It has the ones that come with it, or the one that
-	-- the build left for an app without any.
+	-- A page cannot read the machine's fonts. It has the ones that come with it, and the one the build
+	-- left in this library: what an app brings is often for one script only, and has no letters.
 	if isWeb then
-		if not fs.isdir("fonts") then
-			fs.mkdir("fonts")
-			fs.write("fonts/Roboto.ttf", require("wonderland.font.roboto"))
+		local builtIn = "/tmp/wonderland-fonts"
+		if not fs.isdir(builtIn) then
+			fs.mkdir(builtIn)
+			fs.write(builtIn .. "/Roboto.ttf", require("wonderland.font.roboto"))
 		end
-		return { "fonts" }
+		return { "fonts", builtIn }
 	end
 
 	---@type string
