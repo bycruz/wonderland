@@ -4,6 +4,7 @@ local test = require("lde-test")
 local wonderland = require("wonderland")
 local UI = require("wonderland.plugin.ui")
 local time = require("wonderland.time")
+local hasVulkan = require("tests.fixtures.vulkan")
 
 --- A typed context with no screen yet: the least a ticking screen is asked with.
 ---@param window wonderland.RenderWindow
@@ -226,7 +227,7 @@ test.it("does not ask for a frame when the callback is the screen's own business
 	test.falsy(window.shouldRedraw, "whether a callback is worth a frame is the app's answer")
 end)
 
-test.it("registers an app's own work, which is what a screen is then asked about", function()
+test.skipIf(not hasVulkan)("registers an app's own work, which is what a screen is then asked about", function()
 	---@type wonderland.App
 	local app = wonderland.app("Clock")
 	app:setup()
@@ -255,7 +256,7 @@ test.it("registers an app's own work, which is what a screen is then asked about
 	test.equal(window.shouldRedraw, true, "and asks for the frame its work is drawn in")
 end)
 
-test.it("keeps work registered before there is a screen to give it to", function()
+test.skipIf(not hasVulkan)("keeps work registered before there is a screen to give it to", function()
 	---@type wonderland.App
 	local app = wonderland.app("Clock")
 	local calls = 0
@@ -275,7 +276,7 @@ test.it("keeps work registered before there is a screen to give it to", function
 	test.equal(calls, 0, "which does not ask it yet: that is the loop's own clock")
 end)
 
-test.it("does not hand over work that was cancelled before there was a screen", function()
+test.skipIf(not hasVulkan)("does not hand over work that was cancelled before there was a screen", function()
 	---@type wonderland.App
 	local app = wonderland.app("Clock")
 	local ticker = app:onTick(function() end)

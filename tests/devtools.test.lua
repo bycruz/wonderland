@@ -3,6 +3,7 @@
 -- read are both asserted.
 local test = require("lde-test")
 local wonderland = require("wonderland")
+local hasVulkan = require("tests.fixtures.vulkan")
 
 ---@type winit.KeyModifiers
 local NO_MODIFIERS = { shift = false, lock = false, ctrl = false, alt = false, super = false }
@@ -179,7 +180,7 @@ end)
 -- built while the layout it reads does not exist yet: a panel that looked for it in `build` and
 -- kept the nothing it found is a panel that never draws, which is what an app written as the
 -- example is would have been.
-test.it("finds the plugins of a screen it was added before", function()
+test.skipIf(not hasVulkan)("finds the plugins of a screen it was added before", function()
 	local App = wonderland.app("Devtools")
 
 	---@type wonderland.Devtools
@@ -202,7 +203,7 @@ end)
 -- app writes its view as a field of the app the panel was handed: one written after the panel was
 -- added would be written over the panel rather than beside it, which is a screen with no panel on
 -- it and nothing to say why.
-test.it("wraps the view the layout builds with, not the app's own", function()
+test.skipIf(not hasVulkan)("wraps the view the layout builds with, not the app's own", function()
 	local App = wonderland.app("Devtools")
 	local tool = wonderland.devtools.new()
 	local mine = function() return div() end

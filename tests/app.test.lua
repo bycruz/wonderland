@@ -4,6 +4,7 @@
 -- in the order they were added, and what a message comes to is handed to the app.
 local test = require("lde-test")
 local wonderland = require("wonderland")
+local hasVulkan = require("tests.fixtures.vulkan")
 
 ---@generic T
 ---@param list T[]?
@@ -120,7 +121,7 @@ test.it("an app keeps its own state, which is what its class names", function()
 	test.equal(seen, 3, "what init sets is set on the app")
 end)
 
-test.it("two apps are two apps: each has its own state, plugins and window", function()
+test.skipIf(not hasVulkan)("two apps are two apps: each has its own state, plugins and window", function()
 	-- The state an app keeps is its own, so it is read back through the app's own calls.
 	local pressed, otherPressed = nil, nil
 
@@ -168,7 +169,7 @@ test.it("two apps are two apps: each has its own state, plugins and window", fun
 	test.falsy(first.windowPlugin == second.windowPlugin, "no window, no renderer, nothing shared")
 end)
 
-test.it("the plugins a screen needs are installed by setup, in the order they hang off each other", function()
+test.skipIf(not hasVulkan)("the plugins a screen needs are installed by setup, in the order they hang off each other", function()
 	local app = wonderland.app():setup()
 
 	test.equal(#app.plugins, 5)
@@ -181,7 +182,7 @@ test.it("the plugins a screen needs are installed by setup, in the order they ha
 	test.equal(app:getPlugin("nothing"), nil, "and one that is not there is nothing")
 end)
 
-test.it("a plugin is added after them, and told about the app", function()
+test.skipIf(not hasVulkan)("a plugin is added after them, and told about the app", function()
 	local mine, taken = plugin("mine")
 	local app = wonderland.app():setup():plugin(mine)
 
@@ -200,7 +201,7 @@ test.it("an app can say it wants none of them, and name its own", function()
 	test.equal(some.plugins[1], mine, "and a plugin names itself")
 end)
 
-test.it("init runs once the shell has filled the app's fields in", function()
+test.skipIf(not hasVulkan)("init runs once the shell has filled the app's fields in", function()
 	local seen = {}
 
 	---@class InitApp: wonderland.App
@@ -293,7 +294,7 @@ end)
 -- it. A window that is not on screen is not drawn, so a frame it owes is not a reason for the loop
 -- to spin -- which is the difference between an app in the tray that sits still and one that keeps
 -- the loop busy doing nothing at all. The loop itself is stubbed: this is what `app.run` decides.
-test.it("a window that is not on screen is not one the loop waits on", function()
+test.skipIf(not hasVulkan)("a window that is not on screen is not one the loop waits on", function()
 	local winit = require("winit")
 
 	-- The one window the loop knows about: it is owed a frame, and whether it is on screen is what
