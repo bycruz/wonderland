@@ -1380,17 +1380,20 @@ EXPORT int wl_native_cuts(uint32_t root, uint32_t elementCount, uint32_t nodeCou
 		}
 
 		double contentRight = x + node->width - node->paddingRight;
+		double limit = contentRight;
 
 		for (uint32_t at = node->childCount; at-- > 0;) {
-			double limit = contentRight;
+			uint32_t child = childIndices[node->firstChild + at - 1];
 
-			if (node->direction == 0 && at + 1 < node->childCount) {
-				limit = wl_min(contentRight, x + nodes[childIndices[node->firstChild + at] - 1].x);
-			}
-
-			stackIndex[top] = childIndices[node->firstChild + at - 1];
+			stackIndex[top] = child;
 			stackX[top] = x;
 			stackRight[top++] = wl_min(room, limit);
+
+			// What is laid over a row is not the next thing in it.
+			if (node->direction == 0) {
+				if (child == 0 || child > nodeCount) return -1;
+				if (nodes[child - 1].position != 1) limit = wl_min(contentRight, x + nodes[child - 1].x);
+			}
 		}
 	}
 

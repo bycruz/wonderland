@@ -896,24 +896,26 @@ local function collectCutsLua(screen, root, right)
 		end
 
 		-- What is left for a child: the node's own content edge, and -- in a row -- the place the
-		-- next child was given, which is where this one stops being drawn over.
+		-- next child was given, which is where this one stops being drawn over. A child laid over the
+		-- row is not one of those: a menu that starts at nought would leave it no room.
 		local contentRight = x + nodeWidth - paddingRight
+		local limit = contentRight
 		local isRow = node.direction == 0
 		local count, first = node.childCount, node.firstChild
 
 		for childAt = count - 1, 0, -1 do
-			local limit = contentRight
+			local index = childIndices[first + childAt - 1]
 
-			if isRow and childAt < count - 1 then
-				local nextNode = refs[childIndices[first + childAt]]
-				if nextNode == nil then error("no node was built at that index") end
-				limit = math.min(contentRight, x + nextNode.x)
-			end
-
-			stackIndex[top] = childIndices[first + childAt - 1]
+			stackIndex[top] = index
 			stackX[top] = x
 			stackRight[top] = math.min(room, limit)
 			top = top + 1
+
+			if isRow then
+				local child = refs[index]
+				if child == nil then error("no node was built at that index") end
+				if child.position ~= 1 then limit = math.min(contentRight, x + child.x) end
+			end
 		end
 	end
 

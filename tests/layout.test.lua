@@ -688,6 +688,32 @@ local function cuttingFrame(view, font, width, height)
 	return screen, counts
 end
 
+-- What a row's line runs up to is the next box in the row. One laid over the page is not in the row,
+-- and starts wherever it likes: a menu's at nought left the lines under it no room, and those were
+-- drawn whole.
+test.it("cuts a line the same while something is laid over it", function()
+	local whole = { width = 140, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 1 }
+	local cut = { width = 32, height = 16, lineCount = 1, glyphs = nil, count = 0, id = 2 }
+
+	for _, isBetween in ipairs({ false, true }) do
+		local screen = cuttingFrame(function()
+			local line = text("a title far too long for a fixed box"):style(sty():w(40):ellipsis())
+			wonderlandElement.setRun(line, whole)
+			line.fontId = 1
+			local page = div():style(sty():w(200):h(20):row()):children(line)
+			local over = div():style(sty():fill():offset(0, 0):z(1))
+			if isBetween then
+				return div():style(sty():w(400):h(300):row()):children(page, over, div():style(sty():w(30):h(16)))
+			end
+			return div():style(sty():w(400):h(300):row()):children(page, over)
+		end, aCutFont(whole, cut), 400, 300)
+
+		local page = child(screen, 1, 1)
+		local line = screen:node(screen.childIndices[page.firstChild - 1])
+		test.truthy(screen.runs[line.run] == cut, "the line draws the cut run")
+	end
+end)
+
 -- A cut line only changes what is drawn when the box it is in has a width of its own: the solve
 -- is told the same width again, and solving once more would put the same boxes back.
 test.it("a cut line in a box of fixed width is drawn cut without solving again", function()
