@@ -35,6 +35,9 @@ local embedded = require("wonderland.font.embedded")
 local DEFAULT_PIXEL_HEIGHT = 16
 local DEFAULT_WEIGHT = 400
 
+-- What stands for the fonts a browser draws with in place of a path: see `wonderland.font.browser`.
+local BROWSER = "\1browser"
+
 -- How many frames that measured text a font may go without a line measured in it before its
 -- pictures are given back. Six hundred builds: long enough that a page a screen returns to keeps its
 -- sheets, short enough that a session which asks for a size once does not hold it for the rest of
@@ -176,7 +179,12 @@ function FontManager:face(path, index, weight)
 		return nil
 	end
 
-	local face = reader.open(path, index)
+	local face
+	if path == BROWSER then
+		face = require("wonderland.font.browser").face(weight)
+	else
+		face = reader.open(path, index)
+	end
 
 	if face == nil then
 		self.missing[key] = true
@@ -294,6 +302,8 @@ function FontManager:resolve(spec)
 			fallbacks[#fallbacks + 1] = { fallback, fallbackIndexes ~= nil and fallbackIndexes[fallback] or 0 }
 		end
 	end
+
+	if jit.arch == "wasm32" then fallbacks[#fallbacks + 1] = { BROWSER, 0 } end
 
 	local pixelHeight = spec.pixelHeight or DEFAULT_PIXEL_HEIGHT
 	local primary = Atlas.new(face, pixelHeight, {

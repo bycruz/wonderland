@@ -95,10 +95,9 @@ the directory `fonts` of the app, which has to be named in `lde.json`:
 "web": { "files": ["fonts"] }
 ```
 
-Characters which none of them has are drawn as boxes: text in Chinese, Japanese or Korean needs a font
-like Noto Sans SC. For emoji, take a font with vector glyphs, like `Noto-COLRv1.ttf` of
-[Noto Emoji](https://github.com/googlefonts/noto-emoji). `NotoColorEmoji.ttf` is made of PNG files,
-which cannot be read there.
+Characters which none of them has are drawn by the browser, with the fonts of the machine: text in
+Chinese, Japanese or Korean, symbols and emoji look like on any other page there. It draws them one at a
+time. A script whose letters are joined, like Arabic, needs a font in that directory.
 
 ## Phones and other sharp screens
 
