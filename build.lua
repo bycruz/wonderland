@@ -13,14 +13,14 @@
 local build = require("lde-build")
 
 local isWindows = jit.os == "Windows"
-local sep = string.sub(package.config, 1, 1)
+local sep = "/"
 
 -- hood's OpenGL backend compiles GLSL itself, so it takes the source text, while
 -- vulkan takes SPIR-V, which has to be compiled here. The runtime picks the flavor off
 -- the same variable, so a build has to agree with the run: vulkan unless OPENGL is set.
 -- The web only has WebGPU, whose WGSL shaders are embedded as they are.
 local isWeb = build.target:find("^wasm32") ~= nil
-local isVulkan = not isWeb and os.getenv("OPENGL") == nil
+local isVulkan = not isWeb and build:env("OPENGL") == nil
 
 --- Whether a tool is on PATH. lde runs a build's shell commands with cmd.exe on windows
 --- and sh everywhere else, which is what the two spellings of "is it there" are for.
@@ -29,7 +29,7 @@ local function has(tool)
 	local command = isWindows and ("where " .. tool) or ("command -v " .. tool)
 	local quiet = isWindows and " >NUL 2>NUL" or " >/dev/null 2>&1"
 
-	return os.execute(command .. quiet) == 0
+	return (pcall(build.sh, build, command .. quiet))
 end
 
 --- The compilers that turn GLSL into the SPIR-V vulkan takes, in the order they are looked
