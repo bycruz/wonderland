@@ -20,7 +20,10 @@ local sep = "/"
 -- the same variable, so a build has to agree with the run: vulkan unless OPENGL is set.
 -- The web only has WebGPU, whose WGSL shaders are embedded as they are.
 local isWeb = build.target:find("^wasm32") ~= nil
-local isVulkan = not isWeb and build:env("OPENGL") == nil
+-- lde before 0.12 has no build:env, and later ones have no os.
+local opengl
+if build.env then opengl = build:env("OPENGL") else opengl = os.getenv("OPENGL") end
+local isVulkan = not isWeb and opengl == nil
 
 --- Whether a tool is on PATH. lde runs a build's shell commands with cmd.exe on windows
 --- and sh everywhere else, which is what the two spellings of "is it there" are for.
