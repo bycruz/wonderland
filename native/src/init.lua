@@ -222,23 +222,6 @@ function native.verify(offsets)
 	return true
 end
 
----@return string
-local function findLibrary()
-	local searchpath = package.searchpath
-
-	if searchpath then
-		local found = searchpath("wonderland-native/wonderland_native", package.cpath)
-		if found then return found end
-	end
-
-	local source = debug.getinfo(1, "S").source
-	local file = source:sub(1, 1) == "@" and source:sub(2) or source
-	local name = jit.os == "Windows" and "wonderland_native.dll"
-		or (jit.os == "OSX" and "wonderland_native.dylib" or "wonderland_native.so")
-
-	return (file:match("^(.*[/\\])") or "") .. name
-end
-
 ---@param lib ffi.namespace*
 ---@return table<string, number>?, string?
 local function readOffsets(lib)
@@ -444,7 +427,8 @@ function native.bind(offsets)
 end
 
 local okLoad, lib = pcall(function()
-	return ffi.load(findLibrary())
+	-- A file on package.cpath, like any module, and a part of the program once that is compiled.
+	return ffi.load(package.searchpath("wonderland-native.wonderland_native", package.cpath) or "wonderland-native.wonderland_native")
 end)
 
 if okLoad then
