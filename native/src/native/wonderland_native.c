@@ -93,7 +93,7 @@ typedef struct {
 	uint32_t fontWeight;
 	uint8_t fontItalic, ellipsis;
 
-	int32_t barWidth, barLeast;
+	int32_t barWidth, barLeast, barEnds;
 	uint8_t barR, barG, barB, barA;
 } wl_style;
 
@@ -145,7 +145,7 @@ typedef struct {
 
 typedef struct {
 	float max;
-	int32_t width, least;
+	int32_t width, least, ends;
 	uint8_t r, g, b, a;
 } wl_bar;
 
@@ -891,6 +891,7 @@ static int wl_build_add(wl_node *nodes, wl_record *records, wl_bar *bars,
 		bar->max = 0;
 		bar->width = given->barWidth;
 		bar->least = given->barLeast;
+		bar->ends = given->barEnds;
 		bar->r = given->barR;
 		bar->g = given->barG;
 		bar->b = given->barB;
@@ -1866,20 +1867,25 @@ static void wl_border_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_no
 	wl_border_side(walk, clip, &q, x + node->width - right, y, right, node->height);
 }
 
-// scrollBarQuads in plugin/ui.lua: the track and the thumb of a box with something to scroll.
+// scrollBarQuads in plugin/ui.lua and scrollBar.of in util/scroll_bar.lua: the track and the thumb of a box with something to scroll.
 static void wl_bar_quads(wl_walk *walk, const wl_walk_clip *clip, const wl_node *node,
 	const wl_bar *bar, double x, double y, double z)
 {
 	double left = x + node->width - bar->width;
-	double thumb = node->height * (node->height / (node->height + bar->max));
+	double ends = bar->ends;
 	wl_quad q = { 0 };
 
-	if (thumb < bar->least) thumb = bar->least;
-	if (thumb > node->height) thumb = node->height;
+	if (ends * 2 > node->height) ends = node->height * 0.5;
 
-	double span = node->height - thumb;
+	double room = node->height - ends * 2;
+	double thumb = room * (node->height / (node->height + bar->max));
+
+	if (thumb < bar->least) thumb = bar->least;
+	if (thumb > room) thumb = room;
+
+	double span = room - thumb;
 	double at = wl_min(wl_max(node->scroll / bar->max, 0), 1);
-	double top = y + (span > 0 ? at * span : 0);
+	double top = y + (ends + (span > 0 ? at * span : 0));
 
 	q.left = left;
 	q.top = y;
@@ -2051,7 +2057,7 @@ EXPORT int wl_native_walk(wl_walk *walk)
 		if (node->scrolls == 1 && node->visible != 0) {
 			const wl_bar *bar = &walk->bars[level->node - 1];
 
-			if (bar->width > 0 && bar->max > 0) {
+			if (bar->width > 0 && bar->max > 0 && bar->a > 0) {
 				if (!wl_walk_room(walk, WL_BAR_QUADS)) return WL_WALK_QUADS;
 				wl_bar_quads(walk, clip, node, bar, level->x, level->y, level->z);
 			}
@@ -2213,6 +2219,7 @@ static const struct {
 	WL_FIELD(wl_style, ellipsis),
 	WL_FIELD(wl_style, barWidth),
 	WL_FIELD(wl_style, barLeast),
+	WL_FIELD(wl_style, barEnds),
 	WL_FIELD(wl_style, barR),
 	WL_FIELD(wl_style, barG),
 	WL_FIELD(wl_style, barB),
@@ -2273,6 +2280,7 @@ static const struct {
 	WL_FIELD(wl_bar, max),
 	WL_FIELD(wl_bar, width),
 	WL_FIELD(wl_bar, least),
+	WL_FIELD(wl_bar, ends),
 	WL_FIELD(wl_bar, r),
 	WL_FIELD(wl_bar, g),
 	WL_FIELD(wl_bar, b),

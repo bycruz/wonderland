@@ -2,6 +2,7 @@ local bit = require("bit")
 local Canvas = require("wonderland.canvas")
 local ffi = require("ffi")
 local QuadBatch = require("wonderland.util.quad_batch")
+local scrollBar = require("wonderland.util.scroll_bar")
 ---@type wonderland.QuadBatch.Request
 local request = assert(QuadBatch.request)
 local style = require("wonderland.style")
@@ -1425,6 +1426,14 @@ local function keepCanvas(index, x, y, z, clip, first)
 	kept.count = at + 1
 end
 
+--- The bar of a node that scrolls, which says nothing of one that doesn't.
+---@param screen wonderland.Layout.Screen
+---@param node wonderland.Node
+---@param index number
+local function barOf(screen, node, index)
+	return node.scrolls == 1 and screen.bars[index - 1] or nil
+end
+
 --- What the element draws itself, in the room its padding and its border leave -- which is the room
 --- a child of it would get -- and at the depth everything of this element is drawn at.
 ---@param here wonderland.Element
@@ -1433,8 +1442,9 @@ end
 ---@param y number
 ---@param z number
 ---@param clip wonderland.plugin.UI.Clip
+---@param bar { max: number, width: number, least: number, ends: number }? # The bar of a box that scrolls
 ---@param walk wl_walk? # The C walk that stopped at it
-local function canvasQuads(here, node, x, y, z, clip, walk)
+local function canvasQuads(here, node, x, y, z, clip, bar, walk)
 	local draw = handlers[here.oncanvas]
 
 	if draw ~= nil then
@@ -1450,6 +1460,13 @@ local function canvasQuads(here, node, x, y, z, clip, walk)
 		local drawn = canvas:draw(walkBatch, clip, walkWidth, walkHeight, left, top, roomWidth, roomHeight,
 			convertZ(z), WHITE_TEXTURE)
 		drawn.boxX, drawn.boxY = x - left, y - top
+
+		if bar ~= nil and bar.width > 0 and bar.max > 0 then
+			local thumbTop, thumb, _, ends = scrollBar.of(node, bar)
+
+			drawn.barWidth, drawn.barEnds = bar.width, ends
+			drawn.barTop, drawn.barThumb = y - top + thumbTop, thumb
+		end
 
 		if walk ~= nil then
 			walk.x, walk.y = left, top
@@ -1540,28 +1557,16 @@ end
 --- content: the track is the colour it was given made fainter, and the thumb is as much of the
 --- track as the box shows of the content.
 ---@param node wonderland.Node
----@param bar { max: number, width: number, least: number, r: number, g: number, b: number, a: number } # The `wl_bar` of the node, only there for a box that scrolls
+---@param bar { max: number, width: number, least: number, ends: number, r: number, g: number, b: number, a: number } # The `wl_bar` of the node, only there for a box that scrolls
 ---@param x number
 ---@param y number
 ---@param z number
 ---@param clip wonderland.plugin.UI.Clip
 local function scrollBarQuads(node, bar, x, y, z, clip)
 	local left = x + node.width - bar.width
-	local thumb = node.height * (node.height / (node.height + bar.max))
+	local top, thumb = scrollBar.of(node, bar)
 
-	if thumb < bar.least then
-		thumb = bar.least
-	end
-
-	if thumb > node.height then
-		thumb = node.height
-	end
-
-	-- Where the thumb may travel is what is left of the box once the thumb is in it, so the end of
-	-- the list puts the thumb's end at the end of the box rather than past it.
-	local span = node.height - thumb
-	local at = math.min(math.max(node.scroll / bar.max, 0), 1)
-	local top = y + (span > 0 and at * span or 0)
+	top = y + top
 
 	request.left, request.top = left, y
 	request.right, request.bottom = left + bar.width, y + node.height
@@ -1647,10 +1652,10 @@ local function finishNode(index, x, y, z, clip)
 	end
 
 	-- It is only there when there is something to scroll, which is what "shows up" means -- a list
-	-- that fits has no bar.
-	local bar = node.scrolls == 1 and screen.bars[index - 1] or nil
+	-- that fits has no bar. One that can be seen through is the app's to draw.
+	local bar = barOf(screen, node, index)
 
-	if node.visible ~= 0 and bar ~= nil and bar.width > 0 and bar.max > 0 then
+	if node.visible ~= 0 and bar ~= nil and bar.width > 0 and bar.max > 0 and bar.a > 0 then
 		scrollBarQuads(node, bar, x, y, z, clip)
 	end
 end
@@ -1711,7 +1716,7 @@ local function enterNode(index, x, y, z, clip, inside, top)
 		if here ~= nil and here.oncanvas ~= 0 then
 			local first = walkBatch.quads
 
-			canvasQuads(here, node, nodeX, nodeY, nodeZ, clip)
+			canvasQuads(here, node, nodeX, nodeY, nodeZ, clip, barOf(walkScreen --[[@as wonderland.Layout.Screen]], node, index))
 			keepCanvas(index, nodeX, nodeY, nodeZ, clip, first)
 		end
 
@@ -1908,7 +1913,7 @@ local function generateNativeQuads(self, screen, root, clip)
 			local x, y, z = walk.x, walk.y, walk.z
 
 			readClip(drawClip, walk.clip)
-			canvasQuads(assert(pointers[node.element]), node, x, y, z, drawClip, walk)
+			canvasQuads(assert(pointers[node.element]), node, x, y, z, drawClip, barOf(screen, node, index), walk)
 			keepCanvas(index, x, y, z, drawClip, first)
 		elseif stopped == WALK_FIELD then
 			generateNodeQuads(readClip(drawClip, walk.clip), walk.node, walk.x, walk.y, walk.z, nil)
@@ -2633,7 +2638,7 @@ function UI:redrawCanvases(window, ctx)
 			walk.clip, walk.z = canvas.clip, canvas.z
 		end
 
-		canvasQuads(assert(pointers[node.element]), node, canvas.x, canvas.y, canvas.z, clip, walk)
+		canvasQuads(assert(pointers[node.element]), node, canvas.x, canvas.y, canvas.z, clip, barOf(screen, node, canvas.node), walk)
 		canvas.first = canvas.first + shift
 		shift = shift + replaceCanvas(batch, canvas, drawn, from)
 	end

@@ -403,7 +403,7 @@ local function randomOver(rng)
 	if random(rng) < 0.1 then s:align("center") end
 	if random(rng) < 0.1 then s:justify("space-between") end
 	if random(rng) < 0.1 then s:hidden() end
-	if random(rng) < 0.1 then s:bar(4 + randomInt(rng) % 6, 8 + randomInt(rng) % 16, "#556677") end
+	if random(rng) < 0.1 then s:bar(4 + randomInt(rng) % 6, 8 + randomInt(rng) % 16, "#556677", randomInt(rng) % 3 * 9) end
 
 	return s
 end

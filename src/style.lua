@@ -61,7 +61,7 @@ ffi.cdef [[
 		// Everything above is what a node is made of, in the order a node holds it, so a node
 		// copies a style into itself in one go. Everything below is only ever looked at when a
 		// box scrolls, which is why it is kept out of that copy -- and out of the nodes.
-		int32_t barWidth, barLeast;
+		int32_t barWidth, barLeast, barEnds;
 		uint8_t barR, barG, barB, barA;
 	} wl_style;
 ]]
@@ -162,6 +162,7 @@ local PAINT = 1 << 21
 ---@field font number
 ---@field barWidth number
 ---@field barLeast number
+---@field barEnds number
 ---@field barR number
 ---@field barG number
 ---@field barB number
@@ -269,7 +270,7 @@ local PAINT = 1 << 21
 ---@field radius number? # How round the corners of the box are, in pixels
 ---@field blur number? # How far what the element draws is spread, in pixels, as `:blur` names it
 ---@field shadow wonderland.Shadow? # A shadow behind the box
----@field bar { width: number, least: number, color: wonderland.Color }? # A scroll bar
+---@field bar { width: number, least: number, color: wonderland.Color, ends: number? }? # A scroll bar
 ---@field bgImage Texture?
 ---@field bgImageUV wonderland.UV?
 ---@field fg wonderland.Color?
@@ -711,13 +712,19 @@ end
 --- up, so nothing is drawn under it -- and the least height is how small the thumb may get, so a
 --- list of a thousand lines still shows something to drag. The bar is drawn in the colour it is
 --- given, and the track behind it in the same colour made fainter.
+---
+--- One that can be seen through whole is not drawn, and is a bar all the same: what is dragged is
+--- there, and what is seen is up to the box's own `:canvas`, which is told where the thumb is. `ends`
+--- keeps the thumb out of the top and the bottom of the strip, for the buttons with arrows a bar can
+--- have there: pressing one asks for a notch, as a wheel does.
 ---@param width number
 ---@param least number # The least height a thumb of it is, in pixels
 ---@param color string | wonderland.Color
+---@param ends number? # How much of the strip each end keeps, in pixels; none by default
 ---@param self Self
 ---@return Self
-function methods:bar(width, least, color)
-	self.values.bar = { width = width, least = least, color = toColor(color) }
+function methods:bar(width, least, color, ends)
+	self.values.bar = { width = width, least = least, color = toColor(color), ends = ends }
 	self.version = self.version + 1
 	return self
 end
@@ -1175,7 +1182,7 @@ local function fill(fields)
 	if bar then
 		local color = assert(bar.color)
 
-		scratch.barWidth, scratch.barLeast = bar.width, bar.least
+		scratch.barWidth, scratch.barLeast, scratch.barEnds = bar.width, bar.least, bar.ends or 0
 		scratch.barR, scratch.barG = toByte(color.r), toByte(color.g)
 		scratch.barB, scratch.barA = toByte(color.b), toByte(color.a)
 		flags = flags + P.bar

@@ -5,6 +5,7 @@ local style = require("wonderland.style")
 local utf8 = require("utf8")
 local wonderlandElement = require("wonderland.element")
 local time = require("wonderland.time")
+local scrollBar = require("wonderland.util.scroll_bar")
 
 -- The C hover walk and cut cache are optional, the same way the layout's build and solve
 -- are: wonderland works without the package or with one whose struct layout does not
@@ -427,7 +428,8 @@ end
 ---@class wonderland.plugin.Layout.BarDrag
 ---@field hit wonderland.plugin.Layout.Hit
 ---@field grab number
----@field thumb number
+---@field span number # How far the thumb can go
+---@field ends number # And how far from the box's top it starts
 ---@field max number
 ---@field change unknown
 
@@ -1334,28 +1336,18 @@ end
 ---@return number? thumb
 ---@return number? top
 ---@return number? width
+---@return number? span # How far the thumb can go
+---@return number? ends # What each end keeps
 local function barOf(screen, hit)
 	local bar = screen.bars[hit.index - 1]
 
 	if not bar or bar.width <= 0 or bar.max <= 0 then
-		return nil, nil, nil
+		return nil, nil, nil, nil, nil
 	end
 
-	local node = hit.node
-	local thumb = node.height * (node.height / (node.height + bar.max))
+	local top, thumb, span, ends = scrollBar.of(hit.node, bar)
 
-	if thumb < bar.least then
-		thumb = bar.least
-	end
-
-	if thumb > node.height then
-		thumb = node.height
-	end
-
-	local span = node.height - thumb
-	local at = math.min(math.max(node.scroll / bar.max, 0), 1)
-
-	return thumb, hit.absY + (span > 0 and at * span or 0), bar.width
+	return thumb, hit.absY + top, bar.width, span, ends
 end
 
 --- Every element a keyboard can be put on, in the order a screen is read in: the fields, and the
@@ -1867,7 +1859,8 @@ end
 
 --- A press on a scroll bar, as the message it comes to: the bar is the box's own, so what it does
 --- is scroll that box. Taking hold of the thumb drags it; pressing the track beside it takes the
---- thumb to the pointer, which is what a track is for.
+--- thumb to the pointer, which is what a track is for. An end the bar keeps is a button with an
+--- arrow, and asks for a notch.
 ---@generic Message
 ---@param ctx wonderland.plugin.Layout.Context
 ---@param x number
@@ -1882,11 +1875,17 @@ function Layout:barPress(ctx, x, y)
 	-- The innermost bar under the pointer, because a box that scrolls may hold another one.
 	for at = #chain, 1, -1 do
 			local hit = chain[at]
-			local thumb, top, width = barOf(screen, hit)
+			local thumb, top, width, span, ends = barOf(screen, hit)
 
-			if thumb ~= nil and top ~= nil and width ~= nil and hit.element.onscroll ~= 0
+			if thumb ~= nil and top ~= nil and width ~= nil and span ~= nil and ends ~= nil and hit.element.onscroll ~= 0
 			and x >= hit.absX + hit.node.width - width then
 				local bar = assert(screen.bars[hit.index - 1])
+				local change = handlers[hit.element.onscroll] or messages[hit.element.onscroll]
+				local down = y - hit.absY
+
+				if down < ends or down >= hit.node.height - ends then
+					return scrollMessage(change, down < ends and -1 or 1, nil)
+				end
 
 				-- A press on the thumb takes hold of it where it was pressed, so it does not jump
 				-- under the pointer; a press on the track takes the thumb to the pointer, which is
@@ -1897,15 +1896,15 @@ function Layout:barPress(ctx, x, y)
 					grab = math.floor(thumb / 2)
 				end
 
-				local span = hit.node.height - thumb
-				local position = (y - grab - hit.absY) / (span > 0 and span or 1)
+				local position = (down - grab - ends) / (span > 0 and span or 1)
 
 				ctx.barDrag = {
 				hit = hit,
 				grab = grab,
-				thumb = thumb,
+				span = span,
+				ends = ends,
 				max = bar.max,
-				change = handlers[hit.element.onscroll] or messages[hit.element.onscroll],
+				change = change,
 				}
 
 				return scrollMessage(ctx.barDrag.change, nil, math.min(math.max(position, 0), 1) * bar.max)
@@ -2453,8 +2452,7 @@ function Layout:event(event)
 		if ctx.barDrag ~= nil then
 			local drag = ctx.barDrag
 			local hit = drag.hit
-			local span = hit.node.height - drag.thumb
-			local at = (event.y - drag.grab - hit.absY) / (span > 0 and span or 1)
+			local at = (event.y - drag.grab - hit.absY - drag.ends) / (drag.span > 0 and drag.span or 1)
 			local to = math.min(math.max(at, 0), 1) * drag.max
 
 			return scrollMessage(drag.change, nil, to)

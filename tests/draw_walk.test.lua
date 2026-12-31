@@ -719,7 +719,7 @@ local function randomBox(rng, depth)
 	if random(rng, 5) == 0 then style:blur(1 + random(rng, 6)) end
 	if random(rng, 4) == 0 then style:z(random(rng, 9)) end
 	if random(rng, 6) == 0 then style:bright(0.5 + random(rng, 10) / 10) end
-	if random(rng, 6) == 0 then style:bar(8, 20, "#556077") end
+	if random(rng, 6) == 0 then style:bar(8, 20, random(rng, 3) == 0 and "#55607700" or "#556077", random(rng, 3) * 12) end
 	if random(rng, 4) == 0 then style:image(20 + random(rng, 3)) end
 
 	local border = random(rng, 6)
@@ -738,6 +738,12 @@ local function randomBox(rng, depth)
 
 	if kind == 0 then
 		box:scroll(random(rng, 50))
+		-- One that draws its own bar, from where it is told that is.
+		if random(rng, 2) == 0 then
+			box:canvas(function(canvas)
+				canvas:rect(canvas.boxX + canvas.boxWidth - canvas.barWidth, canvas.barTop, canvas.barWidth, canvas.barThumb, "red")
+			end)
+		end
 	elseif kind == 1 then
 		box:canvas(function(canvas)
 			canvas:rect(-3, 2, canvas.width, 9, "#ff8800", 3)

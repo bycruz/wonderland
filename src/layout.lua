@@ -152,7 +152,7 @@ ffi.cdef [[
 ffi.cdef [[
 	typedef struct {
 		float max;                     // how far the content goes past what the box shows
-		int32_t width, least;          // the strip it takes, and the least a thumb of it is
+		int32_t width, least, ends;    // the strip it takes, the least a thumb of it is, and how far that stays from both ends
 		uint8_t r, g, b, a;
 	} wl_bar;
 ]]
@@ -842,7 +842,7 @@ function Screen:add(element, bright, blur)
 		local bar = self.bars[self.count - 1]
 
 		bar.max = 0
-		bar.width, bar.least = given.barWidth, given.barLeast
+		bar.width, bar.least, bar.ends = given.barWidth, given.barLeast, given.barEnds
 		bar.r, bar.g, bar.b, bar.a = given.barR, given.barG, given.barB, given.barA
 
 		if bar.width > 0 then

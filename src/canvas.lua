@@ -342,6 +342,10 @@ end
 ---@field boxWidth number # How big the element's own box is: the room plus its padding and border
 ---@field boxHeight number
 ---@field boxRadius number # How round its corners are, in pixels, as its style said
+---@field barWidth number # The strip down the right of the box a scroll bar takes: nought when there is nothing to scroll
+---@field barTop number # Where its thumb starts, from the room's corner
+---@field barThumb number # And how tall that is
+---@field barEnds number # How much of the strip each end keeps, which the style said
 ---@field store wonderland.Canvas.Store
 local Canvas = {}
 Canvas.__index = Canvas
@@ -395,6 +399,7 @@ function Canvas:draw(batch, clip, windowWidth, windowHeight, left, top, width, h
 	-- A canvas nobody said anything more about is its room: the screen tells it where the element's
 	-- own box is, and how round it is, before it hands the canvas over.
 	self.boxX, self.boxY, self.boxWidth, self.boxHeight, self.boxRadius = 0, 0, width, height, 0
+	self.barWidth, self.barTop, self.barThumb, self.barEnds = 0, 0, 0, 0
 
 	return self
 end

@@ -354,6 +354,48 @@ test.skipIf(not canRender)("drags the bar of a box that scrolls, and only its ba
 	screen:close()
 end)
 
+test.skipIf(not canRender)("keeps the ends of a bar for buttons that ask for a notch", function()
+	local said, bar = {}, {}
+
+	local screen = aScreen(function()
+		local pane = aPane(scrollSaid(said))
+
+		pane:style(sty():w(200):h(100):column():pad(6):bar(8, 10, "#00000000", 15)):scroll(150):canvas(function(canvas)
+			bar.width, bar.top, bar.thumb, bar.ends, bar.boxY = canvas.barWidth, canvas.barTop, canvas.barThumb, canvas.barEnds, canvas.boxY
+		end)
+
+		return div():style(sty():fill()):children(pane)
+	end)
+
+	---@param name string
+	---@param y number
+	local function at(name, y) return send(screen, { window = screen.window, name = name, x = 196, y = y, button = 1 }) end
+
+	-- What a canvas is told is what is pressed: seventy pixels between the ends, and the thumb is
+	-- where the content is in them.
+	screen:draw()
+	test.equal(bar.width, 8)
+	test.equal(bar.ends, 15)
+	local top = bar.top - bar.boxY
+	test.truthy(top > 15 and top + bar.thumb < 85, "the thumb is between the ends")
+
+	test.equal(assert(at("mousePress", 4)).by, -1, "the upper end is up")
+	test.falsy(at("mouseMove", 60), "and takes hold of nothing")
+	at("mouseRelease", 60)
+	test.equal(assert(at("mousePress", 90)).by, 1, "the lower one is down")
+	at("mouseRelease", 90)
+
+	local held = assert(at("mousePress", math.floor(top + bar.thumb / 2)))
+	test.truthy(math.abs(held.to - 150) < 6, "taking hold of the thumb leaves the content where it is")
+	local last = assert(at("mouseMove", 100)).to
+	at("mouseMove", 0)
+	test.equal(assert(at("mouseMove", 200)).to, last, "it goes as far as there is")
+	test.equal(assert(at("mouseMove", 0)).to, 0, "and back to the beginning")
+	at("mouseRelease", 0)
+
+	screen:close()
+end)
+
 test.skipIf(not canRender)("gives a press of the right button to the context menu alone", function()
 	---@type InteractionMessage[]
 	local seen = {}

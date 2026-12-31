@@ -140,7 +140,7 @@ local function expectedFields()
 		"flags",
 		"widthUnit", "heightUnit", "direction", "align", "justify", "position", "visible", "paint",
 		"fontFamily", "fontSize", "fontWeight", "fontItalic", "ellipsis",
-		"barWidth", "barLeast", "barR", "barG", "barB", "barA" })
+		"barWidth", "barLeast", "barEnds", "barR", "barG", "barB", "barA" })
 
 	put("sizeof wl_element", ffi.sizeof("wl_element"))
 	offsets("wl_element", { "baseStyle", "hoverStyle", "activeStyle", "focusStyle",
@@ -156,7 +156,7 @@ local function expectedFields()
 		"maxLines", "scroll", "sliderValue", "min", "max" })
 
 	put("sizeof wl_bar", ffi.sizeof("wl_bar"))
-	offsets("wl_bar", { "max", "width", "least", "r", "g", "b", "a" })
+	offsets("wl_bar", { "max", "width", "least", "ends", "r", "g", "b", "a" })
 
 	put("sizeof wl_run_info", ffi.sizeof("wl_run_info"))
 	offsets("wl_run_info", { "width", "height", "id", "lineCount" })
