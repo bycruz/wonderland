@@ -929,6 +929,70 @@ test.it("canvases drawn again are drawn as a walk of the whole screen draws them
 	end
 end)
 
+test.it("the pictures of canvases drawn again are each drawn with their own", function()
+	local rng = { state = 0x1a6e5 }
+	local drawn = { 2, 0, 5 }
+	local assets = {
+		{ width = 12, height = 12, texture = 30, uv = { u0 = 0, v0 = 0, u1 = 1, v1 = 1 } },
+		{ width = 12, height = 12, texture = 31, uv = { u0 = 0.25, v0 = 0.5, u1 = 0.5, v1 = 1 } },
+		{ width = 12, height = 12, texture = 20, uv = { u0 = 0, v0 = 0, u1 = 1, v1 = 1 } },
+	} --[[@as wonderland.Asset[] ]]
+	local corner = { u0 = 0, v0 = 0, u1 = 0.5, v1 = 0.5 }
+
+	---@param which number
+	local function canvasOf(which)
+		return div():style(sty():size(90, 40):bg("#222838")):canvas(function(canvas)
+			for at = 1, assert(drawn[which]) do
+				local kind = random(rng, 5)
+
+				if kind < 3 then
+					canvas:image(assert(assets[kind + 1]), at * 11 - 14, random(rng, 34), 12, 12,
+						at % 2 == 0 and corner or nil, at % 3 == 0 and "#ff8800" or nil)
+				elseif kind == 3 then
+					canvas:rect(at * 7, 4, 5, 9, "#00ff00", at % 3)
+				else
+					canvas:line(0, 0, 60, 30, 2, "blue")
+				end
+			end
+		end)
+	end
+
+	for _, native in ipairs({ false, true }) do
+		local harness, again = newHarness(), newHarness()
+		local ui = native and harness.nativeUI or harness.luaUI
+		if ui == nil then return end
+		local fresh = native and assert(again.nativeUI) or again.luaUI
+
+		element.beginFrame()
+
+		local tree = div():style(sty():column():size(600, 380)):children(canvasOf(1),
+			line("between", sty():w(90):h(14):fg("#ffffff")),
+			canvasOf(2):children(div():style(sty():size(9, 9):image(20)), canvasOf(3)),
+			div():style(sty():size(60, 20)):scroll(5):children(canvasOf(1)),
+			div():style(sty():size(9, 9):image(31)))
+		local root = harness.screen:fromElement(tree)
+
+		harness.screen:solve(harness.state.width, harness.state.height)
+		again.screen = harness.screen
+
+		local ctx = walkedBy(harness, ui, root)
+
+		for frame = 1, 60 do
+			-- Now and then none of them draws anything, which leaves no run of theirs behind.
+			for which = 1, #drawn do
+				drawn[which] = frame % 10 == 0 and 0 or random(rng, 9)
+			end
+
+			local seed = rng.state
+
+			test.equal(ui:redrawCanvases(harness.window, ctx), true)
+			rng.state = seed
+			walkedBy(again, fresh, root)
+			checkBatch(ui.batch, fresh.batch, "frame " .. frame)
+		end
+	end
+end)
+
 test.it("canvases are not drawn over a frame that is another one", function()
 	local harness = newHarness()
 	local ui, state = harness.luaUI, harness.state

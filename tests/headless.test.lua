@@ -3410,6 +3410,81 @@ test.skipIf(not canRender)("draws pictures of any size, each with the picture it
 	os.remove(dot)
 end)
 
+test.skipIf(not canRender)("a canvas draws pictures, parts of them and as many as there are now", function()
+	local strip, dot = os.tmpname() .. ".png", os.tmpname() .. ".png"
+	local picture = image.new(16, 8, 4)
+
+	for at = 0, 16 * 8 - 1 do
+		local isLeft = at % 16 < 8
+		local pixels = picture.pixels
+
+		pixels[at * 4], pixels[at * 4 + 1] = isLeft and 200 or 0, isLeft and 0 or 200
+		pixels[at * 4 + 2], pixels[at * 4 + 3] = 0, 255
+	end
+
+	assert(picture:save(strip))
+	writeColor(dot, 8, 8, { 0, 0, 200, 255 })
+
+	local dots, right = 1, { u0 = 0.5, v0 = 0, u1 = 1, v1 = 1 }
+	local screen = wonderland.headless.new(function(_, assets)
+		local wide, small = assets:image(strip), assets:image(dot)
+
+		return div():style(sty():size(100, 40):bg("#000000"):row()):children(
+			div():style(sty():size(50, 40)):canvas(function(canvas)
+				canvas:image(wide, 0, 0, 32, 8)
+				canvas:image(wide, 0, 10, 16, 8, right)
+				canvas:image(small, 20, 10, 8, 8, nil, "#000000")
+				for at = 0, dots - 1 do canvas:image(small, at * 10, 20, 8, 8) end
+				canvas:image(wide, 0, 30, 16, 8, right)
+			end),
+			div():style({ width = 16, height = 8, bgImage = wide.texture, bgImageUV = wide.uv }))
+	end, { width = 100, height = 40, fontPath = assert(fontPath) })
+
+	---@param x number
+	---@param y number
+	---@param expected string
+	---@param label string
+	local function expect(x, y, expected, label)
+		local r, g, b = pixelAt(assert((screen:getPixels())), 100, x, y)
+		test.equal(string.format("%d %d %d", r, g, b), expected, label)
+	end
+
+	local function expectRest()
+		expect(5, 4, "200 0 0", "the left of the picture is on the left")
+		expect(26, 4, "0 200 0", "and the right of it on the right")
+		expect(8, 14, "0 200 0", "a part is that part alone")
+		expect(24, 14, "0 0 0", "a colour is what the picture is drawn through")
+		expect(8, 34, "0 200 0", "a picture after others is drawn with its own")
+		expect(53, 4, "200 0 0", "and so is what comes after the canvas")
+	end
+
+	local ui, window = screen.plugins.ui, screen.window
+
+	ui:present(window)
+	ui:frame(window)
+	expectRest()
+	expect(4, 24, "0 0 200", "one dot")
+	expect(24, 24, "0 0 0", "and no more")
+
+	for _, count in ipairs({ 4, 0, 3 }) do
+		dots = count
+		assert(screen.plugins.layout.contexts[window]).mustDraw = true
+		ui:frame(window)
+		expectRest()
+		expect(24, 24, count > 2 and "0 0 200" or "0 0 0", count .. " dots")
+	end
+
+	screen:close()
+	os.remove(strip)
+	os.remove(dot)
+
+	local canvas = require("wonderland.canvas").new()
+	local ok, err = pcall(canvas.image, canvas, picture --[[@as any]], 0, 0, 8, 8)
+
+	test.equal(ok, false, "pixels that are not uploaded are not something to draw")
+	test.truthy(tostring(err):find("uploaded", 1, true))
+end)
+
 -- A picture past what one upload holds is uploaded in bands, which are layers of one texture: the
 -- pixels have to come back out where they went in, across the seam between two of them.
 test.skipIf(not canRender)("draws a picture larger than one upload is, in bands", function()

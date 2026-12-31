@@ -2550,8 +2550,9 @@ local function replaceCanvas(batch, canvas, drawn, from)
 		ffi.C.memmove(batch.instances + after + shift, batch.instances + after, (quads - after) * size)
 		batch.quads = quads + shift
 
-		-- A shape is a plain colour and opens no run, so the runs are the same ones: those that began
+		-- A shape of a plain colour opens no run, so the runs are the same ones: those that began
 		-- after the canvas begin that much later. The first begins with the frame whatever is in it.
+		-- Where a canvas draws pictures they are found again once every canvas is in its place.
 		local runs = batch.runs
 
 		for run = batch.runCount - 1, 1, -1 do
@@ -2638,6 +2639,14 @@ function UI:redrawCanvases(window, ctx)
 	end
 
 	walkCanvas = nil
+
+	-- What a canvas drew the last time counts as well: a picture that is not there any more leaves a
+	-- run behind.
+	if drawn.hasImages or batch.hasImages then
+		batch:findRuns()
+		batch.hasImages = drawn.hasImages
+	end
+
 	ctx.caretBase = batch.quads
 
 	if ctx.caret ~= nil and ctx.caretOn ~= false then

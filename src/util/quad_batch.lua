@@ -185,6 +185,7 @@ local DEFAULT_CAPACITY = 1024
 ---@field capacity number # How many fit before it grows
 ---@field request wonderland.QuadBatch.Request # the quad a `From` call writes: see below
 ---@field texture number # The texture the last run is drawn from
+---@field hasImages boolean # Whether a canvas drew a picture into it
 ---@field scaleX number # How many pixels one of a quad's x coordinates is worth
 ---@field scaleY number # and one of its y coordinates, which is what keeps a corner round
 local QuadBatch = {}
@@ -201,6 +202,7 @@ function batch.new(capacity)
 		runs = runArray(capacity * RUN_NUMBERS),
 		runCount = 1,
 		texture = WHITE,
+		hasImages = false,
 		quads = 0,
 		capacity = capacity,
 		scaleX = 1,
@@ -265,6 +267,29 @@ function QuadBatch:reset()
 	self.runs[RUN_TEXTURE], self.runs[RUN_FIRST] = WHITE, 0
 	self.runCount = 1
 	self.texture = WHITE
+	self.hasImages = false
+end
+
+--- Works out the runs again from the quads. The quads of a canvas are put in the place of those it
+--- drew before without a walk, and where some of them are pictures the runs are not the ones they
+--- were: what is found here is what writing the same quads in order would have opened.
+function QuadBatch:findRuns()
+	local instances, quads = self.instances, self.quads
+
+	self.runs[RUN_TEXTURE], self.runs[RUN_FIRST] = WHITE, 0
+	self.runCount = 1
+	self.texture = WHITE
+
+	for at = 0, quads - 1 do
+		local texture = instances[at].texture
+
+		if texture ~= WHITE and texture ~= self.texture then
+			self.quads = at
+			self:openRun(texture)
+		end
+	end
+
+	self.quads = quads
 end
 
 --- Throws away the quads past a point, and the runs that were only theirs: a frame is drawn

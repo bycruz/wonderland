@@ -11,9 +11,12 @@
 -- room a child of it would get. What it draws goes into the frame its screen is, where the element
 -- is: over what is under the element, under what is over it, cut by the pane the element is in.
 --
--- The shapes are one colour each, with no edge of their own and nothing blended between them, and
--- none of them is a picture: what a shader of an app's own or another renderer built on hood draws
--- is a texture shown by a screen instead -- `wonderland.plugin.Render:texture` and `:target`.
+-- The shapes are one colour each, with no edge of their own and nothing blended between them. A
+-- picture is drawn with `:image`, which takes one that is uploaded already -- what
+-- `wonderland.Assets` hands over -- and never its pixels: what a draw writes is where the picture
+-- goes, so one as large as the screen costs a frame what a rectangle does. What a shader of an
+-- app's own or another renderer built on hood draws is a texture shown by a screen instead --
+-- `wonderland.plugin.Render:texture` and `:target`.
 --
 -- One canvas is handed to every draw of every frame and written into again, so nothing here
 -- allocates and what a caller keeps is its own state: this frame's spectrum is the app's, and so is
@@ -24,6 +27,9 @@ local library = require("wonderland.layout").library
 -- What a rectangle is written with where the screen is drawn by the C walk: a meter or a waveform is
 -- a few hundred of them a frame.
 local nativeRect = library ~= nil and library.rect or nil
+
+-- What a picture that is drawn as it is is drawn through.
+local WHITE = Quads.colour(1, 1, 1, 1)
 
 --- The colours a canvas knows by name. What a caller writes as a hex string is anything at all.
 ---@type table<string, number[]>
@@ -492,6 +498,81 @@ function Canvas:rect(x, y, width, height, colour, radius)
 	else
 		batch:quadFrom()
 	end
+
+	return self
+end
+
+--- An uploaded picture, or a part of it, stretched over a box: the frame of a panel in nine pieces, the
+--- handle of a slider, a number of a counter that is drawn from a strip of them.
+---
+---   canvas:image(knob, x, y, knob.width, knob.height)
+---   canvas:image(strip, x, y, 9, 13, { u0 = digit / 10, v0 = 0, u1 = (digit + 1) / 10, v1 = 1 })
+---
+--- What it takes is an asset, which is a picture the gpu has: a draw runs every frame, and uploading
+--- is not something to do in one. A part is in fractions of the picture as the asset is, whatever
+--- it shares a texture with, and is read here and not kept, so a caller keeps one table and writes
+--- into it. Each picture that differs from the one drawn before it is a draw of its own on the gpu,
+--- so what is drawn from the same one is best drawn together.
+---@param asset wonderland.Asset
+---@param x number
+---@param y number
+---@param width number
+---@param height number
+---@param part wonderland.UV? # Which part of the picture, all of it by default
+---@param colour (string|wonderland.Color)? # What the picture is drawn through, as it is by default
+---@return wonderland.Canvas
+function Canvas:image(asset, x, y, width, height, part, colour)
+	local texture = asset.texture
+
+	if type(texture) ~= "number" then
+		error("canvas:image takes a picture that is uploaded, which is what wonderland.Assets hands over", 2)
+	end
+
+	if width <= 0 or height <= 0 then
+		return self
+	end
+
+	local store = self.store
+	local clip = store.clip
+	local left, top = store.left + x, store.top + y
+	local right, bottom = left + width, top + height
+
+	if right <= clip.left or left >= clip.right or bottom <= clip.top or top >= clip.bottom then
+		return self
+	end
+
+	local whole = asset.uv
+	local u0, v0, u1, v1 = 0, 0, 1, 1
+
+	if whole ~= nil then
+		u0, v0, u1, v1 = whole.u0, whole.v0, whole.u1, whole.v1
+	end
+
+	if part ~= nil then
+		local across, down = u1 - u0, v1 - v0
+
+		u0, v0, u1, v1 = u0 + part.u0 * across, v0 + part.v0 * down, u0 + part.u1 * across, v0 + part.v1 * down
+	end
+
+	-- What the clip cuts off is left out of the picture as it is left out of the box, so what shows
+	-- is where it was and as large as it was.
+	local drawnLeft, drawnTop = math.max(left, clip.left), math.max(top, clip.top)
+	local drawnRight, drawnBottom = math.min(right, clip.right), math.min(bottom, clip.bottom)
+	local perX, perY = (u1 - u0) / width, (v1 - v0) / height
+	local halfWidth, halfHeight = store.halfWidth, store.halfHeight
+	local batch = store.batch
+	local r = batch.request
+
+	r.left, r.top = drawnLeft / halfWidth - 1.0, 1.0 - drawnTop / halfHeight
+	r.right, r.bottom = drawnRight / halfWidth - 1.0, 1.0 - drawnBottom / halfHeight
+	r.z, r.colour, r.texture = store.z, colour ~= nil and colourOf(colour) or WHITE, texture
+	r.uv0 = Quads.uv(u0 + (drawnLeft - left) * perX, v0 + (drawnTop - top) * perY)
+	r.uv1 = Quads.uv(u0 + (drawnRight - left) * perX, v0 + (drawnBottom - top) * perY)
+	r.own, r.blur, r.border, r.spread = 0, 0, 0, 0
+	batch:quadFrom()
+	-- A frame that only the canvases are new in has to look at the runs again: see
+	-- `QuadBatch:findRuns`.
+	batch.hasImages = true
 
 	return self
 end
